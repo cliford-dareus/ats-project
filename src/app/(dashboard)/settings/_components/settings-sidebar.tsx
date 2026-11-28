@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Building2, ChevronRight, Puzzle, SettingsIcon, Webhook } from 'lucide-react';
+import { Building2, ChevronRight, KeyRound, Puzzle, SettingsIcon, Webhook } from 'lucide-react';
 import { motion, } from 'framer-motion';
 import { usePathname, useRouter } from 'next/navigation';
 import { cn } from '@/lib/utils';
@@ -24,6 +24,11 @@ const settingsData = [
         title: "Webhooks",
         url: "/settings/webhooks",
         icon: Webhook
+    },
+    {
+        title: "API Keys",
+        url: "/settings/api-keys",
+        icon: KeyRound
     }
 ]
 

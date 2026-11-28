@@ -8,6 +8,7 @@ import {
     interviews,
     job_listings,
     job_technologies,
+    org_api_keys,
     org_to_department,
     organization,
     organization_member,
@@ -36,6 +37,7 @@ export interface OrganizationDeletionCounts {
     candidates: number;
     org_to_department: number;
     organization_member: number;
+    api_keys: number;
     organization: number;
     // Mongo collections.
     candidate_details: number;
@@ -56,7 +58,8 @@ export interface OrganizationDeletionCounts {
  * What is deleted:
  * - Drizzle: score_cards, interviews, applications, job_technologies,
  *   automation_rules, stages, attachments, job_listings, candidates,
- *   org_to_department, organization_member, then the organization row.
+ *   org_to_department, organization_member, org API keys, then the
+ *   organization row.
  *   Deletes run in one transaction, ordered so foreign keys are respected:
  *   applications must go before job_listings/stages/candidates because
  *   applications.job_id and applications.current_stage_id have no
@@ -82,7 +85,7 @@ export const delete_organization_data = async (
     organization_id: string,
 ): Promise<OrganizationDeletionCounts> => {
     // ── MySQL: collect the org's ids, then delete in FK-safe order ──────────
-    const { counts, candidate_ids, application_ids } = await db.transaction(
+    const { counts, candidate_ids } = await db.transaction(
         async (trx) => {
             const job_rows = await trx
                 .select({ id: job_listings.id })
@@ -128,6 +131,7 @@ export const delete_organization_data = async (
                 candidates: 0,
                 org_to_department: 0,
                 organization_member: 0,
+                api_keys: 0,
                 organization: 0,
             };
 
@@ -207,7 +211,17 @@ export const delete_organization_data = async (
                 .where(eq(organization_member.organization_id, organization_id));
             counts.organization_member = members_result.affectedRows;
 
-            // 12. The organization row itself.
+            // 12. Inbound API keys — BEFORE the organization row. Their FK
+            // has ON DELETE CASCADE, so the org delete would remove them
+            // anyway, but they are deleted explicitly (like the other
+            // children) so the counts are exact and no key survives a
+            // partially-failed delete.
+            const [api_keys_result] = await trx
+                .delete(org_api_keys)
+                .where(eq(org_api_keys.organization, organization_id));
+            counts.api_keys = api_keys_result.affectedRows;
+
+            // 13. The organization row itself.
             const [org_result] = await trx
                 .delete(organization)
                 .where(eq(organization.clerk_id, organization_id));

@@ -23,6 +23,7 @@ export const organization_relations = relations(organization, ({ many }) => ({
     job_listings: many(job_listings),
     automation_rules: many(automation_rules),
     activity_logs: many(activity_log),
+    api_keys: many(org_api_keys),
 }));
 
 export const departments = mysqlTable('departments', {
@@ -1039,6 +1040,58 @@ export const webhook_deliveries_relations = relations(webhook_deliveries, ({ one
     }),
     organization: one(organization, {
         fields: [webhook_deliveries.organization],
+        references: [organization.clerk_id],
+    }),
+}));
+
+// ── Inbound org API keys (migration 0024) ─────────────────────────────────
+// Lets an external system call INTO Applico's API on the org's behalf
+// (GET /api/v1/... with `Authorization: Bearer <key>`). The outbound
+// webhooks are the mirror image (Applico calling out); these keys are
+// the inbound side, managed from the same Settings area.
+//
+// Security model — same as candidate portal tokens:
+//   • Only the sha256 hash of the full key is stored (`key_hash`); the
+//     full key is shown exactly once at creation and never again.
+//   • `key_prefix` (`apk_live_`) + `key_last4` exist only so support and
+//     the UI can identify a key without ever seeing the secret.
+//   • A key can only ever act as its own org: the org is resolved from
+//     this row at auth time (src/lib/api-keys/auth.ts), never from a
+//     request parameter. The FK to organization.clerk_id (ON DELETE
+//     cascade) means deleting the org deletes its keys; the org-deletion
+//     path also deletes them explicitly so the counts stay exact.
+//   • Revocation is a timestamp, not a delete: `revoked_at` set means
+//     the key is dead on the next request, and the audit trail (name,
+//     creator, last use) survives. `expires_at` is an optional
+//     self-destruct; NULL means the key never expires.
+//   • `scopes` is a JSON array of ApiKeyScope strings — every scope is
+//     enforced per endpoint; there is no write scope yet (see
+//     src/lib/api-keys/scopes.ts).
+export const org_api_keys = mysqlTable('org_api_keys', {
+    id: int('id').primaryKey().autoincrement(),
+    organization: varchar('organization', { length: 255 })
+        .notNull()
+        .references(() => organization.clerk_id, { onDelete: 'cascade' }),
+    name: varchar('name', { length: 100 }).notNull(),
+    key_prefix: varchar('key_prefix', { length: 32 }).notNull(),
+    key_hash: varchar('key_hash', { length: 64 }).notNull().unique(),
+    key_last4: varchar('key_last4', { length: 4 }).notNull(),
+    scopes: json('scopes').$type<string[]>().notNull(),
+    created_by: varchar('created_by', { length: 255 }),
+    last_used_at: timestamp('last_used_at'),
+    expires_at: timestamp('expires_at'),
+    revoked_at: timestamp('revoked_at'),
+    created_at: timestamp('created_at').defaultNow().notNull(),
+    updated_at: timestamp('updated_at').defaultNow().onUpdateNow().notNull(),
+}, (table) => ({
+    // Key-auth looks up by hash on every request (unique index from the
+    // column's .unique()); management lists one org's keys newest first.
+    org_created_idx: index('org_api_keys_org_created_idx').on(table.organization, table.created_at),
+}));
+
+export const org_api_keys_relations = relations(org_api_keys, ({ one }) => ({
+    organization: one(organization, {
+        fields: [org_api_keys.organization],
         references: [organization.clerk_id],
     }),
 }));
