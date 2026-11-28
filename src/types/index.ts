@@ -626,6 +626,8 @@ export interface ATSContext {
     settings: Record<string, unknown>;
 };
 
+export type ActorNameResolver = (context: ATSContext) => Promise<string | undefined>;
+
 // ── Smart Trigger definition ─────────────────────────────────────────────────
 export interface SmartTrigger {
     id: string;

@@ -49,7 +49,7 @@ const JOB_STAGES = [
     // index and fail the whole job creation.
 ];
 
-const StepThreeForm = ({ users, draftId, initialDraft }: { users: { id: number; organization_id: string; name: string | null }[]; draftId?: number | null; initialDraft?: WizardDraftData | null }) => {
+const StepThreeForm = ({ users, draftId, initialDraft }: { users: { id: string; organization_id: string; name: string | null }[]; draftId?: number | null; initialDraft?: WizardDraftData | null }) => {
     const [currentStages, setCurrentStages] = useState<z.infer<typeof jobStageSchema>[]>([]);
     const [serverErrors, formAction] = useActionState(stepThreeFormAction, initialState);
     const [isDialogOpen, setIsDialogOpen] = useState(false);

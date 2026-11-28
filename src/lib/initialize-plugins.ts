@@ -10,12 +10,12 @@
 // point of use (BullMQ worker dispatch, server-action email sends).
 // ─────────────────────────────────────────────────────────────────────────────
 import { pluginRegistry, ATSPluginRegistry } from "./plugin-registry";
-import type { InstalledPlugin } from "@/types";
+import type { ActorNameResolver, InstalledPlugin } from "@/types";
 
 // ── Provider factory map ──────────────────────────────────────────────────────
 // Add a new provider here when you add a new plugins/providers/*.ts file.
 // Lazy imports keep the bundle from loading unused provider code.
-async function getFactory(pluginId: string) {
+async function getFactory(pluginId: string, resolveActorName?: ActorNameResolver) {
     switch (pluginId) {
         case "openai-scoring":
             return (await import("@/plugins/providers/openai")).createOpenAIProvider;
@@ -33,8 +33,10 @@ async function getFactory(pluginId: string) {
             return (await import("@/plugins/providers/sterling")).createSterlingProvider;
         case "slack-notify":
             return (await import("@/plugins/providers/slack")).createSlackProvider;
-        case "teams-notify":
-            return (await import("@/plugins/providers/teams")).createTeamsProvider;
+        case "teams-notify": {
+            const { createTeamsProvider } = await import("@/plugins/providers/teams");
+            return (installed: InstalledPlugin) => createTeamsProvider(installed, resolveActorName);
+        }
         case "twilio":
             return (await import("@/plugins/providers/twilio")).createTwilioProvider;
         case "resend":
@@ -62,6 +64,7 @@ export async function initializePluginSystem(
     installed: InstalledPlugin[],
     orgId?: string,
     registry: ATSPluginRegistry = pluginRegistry,
+    resolveActorName?: ActorNameResolver,
 ): Promise<void> {
     if (registry.isInitialized()) {
         // Already booted — update any newly enabled/disabled providers
@@ -72,7 +75,7 @@ export async function initializePluginSystem(
     }
 
     for (const plugin of installed) {
-        const factory = await getFactory(plugin.id);
+        const factory = await getFactory(plugin.id, resolveActorName);
         if (!factory) continue;
 
         const provider = factory(plugin);
@@ -93,4 +96,3 @@ export async function initializePluginSystem(
         registry.getAllProviders().map((p) => p.id)
     );
 };
-

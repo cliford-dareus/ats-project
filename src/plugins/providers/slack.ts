@@ -60,29 +60,19 @@ abstract class SlackPostIntegration implements ATSIntegration {
     readonly latency = "realtime" as const;
     readonly to = "slack";
 
+    protected readonly resolveActorName: (context: ATSContext) => Promise<string | undefined>;
+
     constructor(
         readonly providerId: string,
         private readonly getWebhookUrl: () => string,
         private readonly getChannel: () => string,
-    ) { }
+        resolveActorName?: (context: ATSContext) => Promise<string | undefined>,
+    ) {
+        this.resolveActorName = resolveActorName ?? (async () => undefined);
+    }
 
     abstract getSupportedTriggers(): SmartTrigger[];
     abstract execute(event: TriggerEvent, context: ATSContext): Promise<ATSIntegrationResult>;
-
-    /** Best-effort actor name: the mover's Clerk id, resolved to an org member. */
-    protected async resolveActorName(context: ATSContext): Promise<string | undefined> {
-        const userId = context.user_id;
-        if (!userId) return undefined;
-        try {
-            const { db_get_org_members } = await import(
-                "@/server/queries/drizzle/organization"
-            );
-            const members = await db_get_org_members(context.organization_id);
-            return members.find((m) => String(m.id) === String(userId))?.name ?? undefined;
-        } catch {
-            return undefined;
-        }
-    }
 
     protected async post(text: string): Promise<ATSIntegrationResult> {
         const webhookUrl = this.getWebhookUrl();
@@ -173,7 +163,10 @@ export class SlackProvider implements ATSPluginProvider {
     private webhookUrl: string;
     private channel: string;
 
-    constructor(installed: InstalledPlugin) {
+    constructor(
+        installed: InstalledPlugin,
+        private readonly resolveActorName?: (context: ATSContext) => Promise<string | undefined>,
+    ) {
         const storedUrl = installed.settings.credentials?.webhookUrl ?? "";
         this.channel = (installed.settings.config?.channel as string | undefined) ?? "";
 
@@ -235,15 +228,17 @@ export class SlackProvider implements ATSPluginProvider {
         const getWebhookUrl = () => this.webhookUrl;
         const getChannel = () => this.channel;
         return [
-            new StageChangedIntegration(this.id, getWebhookUrl, getChannel),
+            new StageChangedIntegration(this.id, getWebhookUrl, getChannel, this.resolveActorName),
             new CandidateAppliedIntegration(this.id, getWebhookUrl, getChannel),
         ];
     }
 }
 
 // ── Factory ───────────────────────────────────────────────────────────────────
-export const createSlackProvider = (installed: InstalledPlugin) =>
-    new SlackProvider(installed);
+export const createSlackProvider = (
+    installed: InstalledPlugin,
+    resolveActorName?: (context: ATSContext) => Promise<string | undefined>,
+) => new SlackProvider(installed, resolveActorName);
 
 // ── Mask helpers (client-safe) ────────────────────────────────────────────────
 // src/lib/plugin-encryption.ts is server-only (node:crypto), so the masked

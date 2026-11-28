@@ -72,7 +72,7 @@ function calendly_app_base_url(): string | null {
     return base || null;
 }
 
-export const CALENDLY_WEBHOOK_EVENTS = ["invitee.created", "invitee.canceled"] as const;
+const CALENDLY_WEBHOOK_EVENTS = ["invitee.created", "invitee.canceled"] as const;
 
 // ── Event types ──────────────────────────────────────────────────────────────
 

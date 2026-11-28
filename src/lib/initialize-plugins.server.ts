@@ -1,5 +1,19 @@
 import { ATSPluginRegistry } from "./plugin-registry";
 import { initializePluginSystem } from "./initialize-plugins";
+import type { ATSContext } from "@/types";
+
+const resolveActorName = async (context: ATSContext): Promise<string | undefined> => {
+    if (!context.user_id) return undefined;
+    try {
+        const { db_get_org_members } = await import(
+            "@/server/queries/drizzle/organization"
+        );
+        const members = await db_get_org_members(context.organization_id);
+        return members.find((member) => String(member.id) === String(context.user_id))?.name ?? undefined;
+    } catch {
+        return undefined;
+    }
+};
 
 // ── Server/worker plugin init ─────────────────────────────────────────────────
 // Every call builds a FRESH registry bound to exactly one org and returns it.
@@ -19,7 +33,7 @@ export async function initializePluginSystemServer(orgId: string): Promise<ATSPl
 
     const { installed } = await db_get_org_plugin_state(orgId);
     const registry = new ATSPluginRegistry();
-    await initializePluginSystem(installed, orgId, registry);
+    await initializePluginSystem(installed, orgId, registry, resolveActorName);
     return registry;
 }
 
@@ -32,6 +46,6 @@ export async function initializePluginSystemForWorker(orgId: string): Promise<AT
 
     const { installed } = await db_get_org_plugin_state(orgId);
     const registry = new ATSPluginRegistry();
-    await initializePluginSystem(installed, orgId, registry);
+    await initializePluginSystem(installed, orgId, registry, resolveActorName);
     return registry;
 }

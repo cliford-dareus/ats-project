@@ -37,10 +37,10 @@ import ReviewNotesTab from "./_components/review-notes-tab";
 import Link from "next/link";
 
 type Props = {
-    params: {
+    params: Promise<{
         applicationId: string
         candidateId: string
-    }
+    }>
 };
 
 const INTERVIEW_STATUS_LABELS: Record<string, string> = {

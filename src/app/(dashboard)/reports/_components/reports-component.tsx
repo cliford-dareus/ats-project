@@ -11,7 +11,8 @@ import ReportHistory from './report-history';
 import ReportGenerator from './report-generator';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import ReportOverview from './report-overview';
-import type { ReportDataset, ReportRange } from '@/server/actions/reports-actions';
+import type { ReportDataset } from '@/server/actions/reports-actions';
+import type { ReportRange } from '@/lib/utils';
 
 interface Props {
     reportData: ReportDataset;

@@ -1,5 +1,5 @@
+
 // ─────────────────────────────────────────────────────────────────────────────
-// src/lib/plugin-encryption.ts — SERVER-ONLY.
 // Plugin API keys (Resend, Google/Gemini, …) are stored in the `plugins` JSON
 // column of the organization table. They must NEVER be stored plaintext and
 // NEVER be sent to the browser in full.

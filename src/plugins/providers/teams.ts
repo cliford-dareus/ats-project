@@ -47,6 +47,7 @@ import {
 import { verifyTeamsWebhook } from "@/server/actions/plugin-actions";
 import type { ATSIntegration, ATSPluginProvider } from "@/lib/plugin-interfaces";
 import type {
+    ActorNameResolver,
     ATSContext,
     ATSIntegrationResult,
     InstalledPlugin,
@@ -71,6 +72,7 @@ abstract class TeamsPostIntegration implements ATSIntegration {
         readonly providerId: string,
         private readonly getWebhookUrl: () => string,
         private readonly getChannel: () => string,
+        private readonly resolveActorNameFromContext?: ActorNameResolver,
     ) { }
 
     abstract getSupportedTriggers(): SmartTrigger[];
@@ -78,17 +80,7 @@ abstract class TeamsPostIntegration implements ATSIntegration {
 
     /** Best-effort actor name: the mover's Clerk id, resolved to an org member. */
     protected async resolveActorName(context: ATSContext): Promise<string | undefined> {
-        const userId = context.user_id;
-        if (!userId) return undefined;
-        try {
-            const { db_get_org_members } = await import(
-                "@/server/queries/drizzle/organization"
-            );
-            const members = await db_get_org_members(context.organization_id);
-            return members.find((m) => String(m.id) === String(userId))?.name ?? undefined;
-        } catch {
-            return undefined;
-        }
+        return this.resolveActorNameFromContext?.(context);
     }
 
     protected async post(message: Parameters<typeof postTeamsWebhook>[1]): Promise<ATSIntegrationResult> {
@@ -190,7 +182,7 @@ export class TeamsProvider implements ATSPluginProvider {
     private webhookUrl: string;
     private channel: string;
 
-    constructor(installed: InstalledPlugin) {
+    constructor(installed: InstalledPlugin, private readonly resolveActorName?: ActorNameResolver) {
         const storedUrl = installed.settings.credentials?.webhookUrl ?? "";
         this.channel = (installed.settings.config?.channel as string | undefined) ?? "";
 
@@ -253,15 +245,15 @@ export class TeamsProvider implements ATSPluginProvider {
         const getWebhookUrl = () => this.webhookUrl;
         const getChannel = () => this.channel;
         return [
-            new StageChangedIntegration(this.id, getWebhookUrl, getChannel),
+            new StageChangedIntegration(this.id, getWebhookUrl, getChannel, this.resolveActorName),
             new CandidateAppliedIntegration(this.id, getWebhookUrl, getChannel),
         ];
     }
 }
 
 // ── Factory ───────────────────────────────────────────────────────────────────
-export const createTeamsProvider = (installed: InstalledPlugin) =>
-    new TeamsProvider(installed);
+export const createTeamsProvider = (installed: InstalledPlugin, resolveActorName?: ActorNameResolver) =>
+    new TeamsProvider(installed, resolveActorName);
 
 // ── Mask helpers (client-safe) ────────────────────────────────────────────────
 // src/lib/plugin-encryption.ts is server-only (node:crypto), so the masked

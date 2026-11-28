@@ -7,9 +7,9 @@ import ListPageTop from "@/components/list-page-top";
 import { JOB_STAGES } from "@/zod";
 
 type Props = {
-    searchParams: {
+    searchParams: Promise<{
         [key: string]: string | string[] | undefined;
-    };
+    }>;
 };
 
 const Page = async ({ searchParams }: Props) => {
