@@ -5,18 +5,17 @@
 // create/reuse a candidate, create an invitation (package slug), the
 // candidate completes Checkr's flow (PII + consent), then a report
 // exists. What this provider deliberately does NOT do:
-//   • No automatic initiation on stage change — the manifest says
-//     "when a candidate receives an offer", but initiation is a
+//   • No automatic initiation on stage change — initiation is a
 //     deliberate recruiter action from the application page, gated on
 //     the Offer stage + an explicit FCRA consent confirmation. No
 //     automation rule or stage-move hook fires it silently.
 //   • No direct POST /reports — that needs candidate PII + authorization
 //     data Applico does not hold. The invitation flow is the only
 //     ordering path; SSN/DOB are never collected or sent by Applico.
-//   • No live polling and no webhook receiver — report status is
-//     refreshed on demand from the application card. Checkr recommends
-//     webhooks (report.completed) over polling; registering one is a
-//     follow-up (outbound webhooks are out of scope for this build).
+//   • Status is currently refreshed on demand from the application card.
+//     A skeleton webhook receiver exists at /api/webhooks/checkr —
+//     complete it (signature verification + status updates) and register
+//     it in the Checkr dashboard for real-time updates.
 //   • No adjudication actions from Applico — pre/post adverse action
 //     happens in the Checkr dashboard.
 //
@@ -45,7 +44,7 @@ export class CheckrProvider implements ATSPluginProvider {
     readonly id = "checkr";
     readonly name = "Checkr Background Check";
     readonly description =
-        "Automatically initiate background checks when a candidate receives an offer.";
+        "Manual initiation: start a background check from the application page after confirming FCRA consent. Status is refreshed on demand (webhook skeleton at /api/webhooks/checkr).";
     readonly capabilities: PluginCapability[] = ["background_check", "compliance"];
     readonly providerColor = CHECKR_BRAND_COLOR;
 
@@ -114,11 +113,11 @@ export class CheckrProvider implements ATSPluginProvider {
     }
 }
 
-// ── Factory ───────────────────────────────────────────────────────────────────
+// ── Factory ───────────────────────────────────────────────────────────────────────────
 export const createCheckrProvider = (installed: InstalledPlugin) =>
     new CheckrProvider(installed);
 
-// ── Mask helpers (client-safe) ────────────────────────────────────────────────
+// ── Mask helpers (client-safe) ─────────────────────────────────────────────────
 // src/lib/plugin-encryption.ts is server-only (node:crypto), so the masked
 // check/mask is duplicated here: a masked display value (`••••` + last 4,
 // or the generic `••••••••` when decryption failed) is NEVER a usable key.
