@@ -25,6 +25,24 @@ Post jobs, move candidates through a drag-and-drop pipeline, auto-parse resumes,
 - Plugin system — extensible plugin architecture (analytics, external job board syndication, smart triggers) that organizations can enable/configure per-tenant
 - Authentication — Clerk-powered sign-in/sign-up with webhook-synced user records
 
+## Plugin workflows
+
+Every plugin is tagged with a `workflow` type so the settings UI can set clear expectations:
+
+| Type | Meaning | Examples |
+| --- | --- | --- |
+| `automatic` | Fires via the trigger engine when matching events occur | Gemini / OpenAI scoring, Slack, Teams, Resend confirmation |
+| `manual` | Recruiter-initiated from a specific screen | Calendly, Zoom, Checkr, Sterling, LinkedIn, WhatsApp |
+| `feed` | Public feed that an external system crawls | Indeed |
+| `hybrid` | Mix of automatic and manual pieces | Anthropic, Twilio, DocuSign |
+
+The plugin config page shows a colored banner describing the workflow. Manual and feed plugins intentionally expose **zero** `ATSIntegration`s for automatic dispatch — the action lives in a dedicated UI instead.
+
+### Webhook status
+
+- **Calendly**: Full webhook receiver at `/api/webhooks/calendly` (signature verification + cancellation sync).
+- **Checkr**: Skeleton receiver at `/api/webhooks/checkr` (accepts and logs). Complete signature verification + status updates, then register the endpoint in the Checkr dashboard for real-time report updates. Status is currently refreshed on demand.
+
 <!--> **TODO:** Remove features that are not implemented and add your actual features.-->
 
 ## Tech Stack
