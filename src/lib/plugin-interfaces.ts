@@ -1,8 +1,8 @@
-// ─────────────────────────────────────────────────────────────────────────────
+// ───────────────────────────────────────────────────────────────────────────────
 // lib/plugin-interfaces.ts — Zed-inspired trait interfaces
 // ATSPluginProvider  ≈  LanguageModelProvider
 // ATSIntegration     ≈  LanguageModel
-// ─────────────────────────────────────────────────────────────────────────────
+// ───────────────────────────────────────────────────────────────────────────────
 
 import type {
     ATSContext,
@@ -14,7 +14,7 @@ import type {
     TriggerEvent,
 } from "../types";
 
-// ── Provider interface ────────────────────────────────────────────────────────
+// ── Provider interface ──────────────────────────────────────────────────────
 // One per vendor (OpenAI, Anthropic, Calendly, Checkr, Slack…).
 // Manages auth state + exposes a list of ATSIntegrations.
 export interface ATSPluginProvider {
@@ -34,7 +34,7 @@ export interface ATSPluginProvider {
     ConfigurationView?: React.ComponentType<{ provider: ATSPluginProvider }>;
 }
 
-// ── Integration interface ─────────────────────────────────────────────────────
+// ── Integration interface ───────────────────────────────────────────────────────
 // One per action a provider exposes (resume-score, auto-schedule, etc.).
 export interface ATSIntegration {
     readonly id: string;
@@ -61,7 +61,7 @@ export interface PluginManifestEntry {
     capabilities: PluginCapability[];
     logoUrl?: string;
     providerColor?: string;
-    icon?: string
+    icon?: string;
     /**
      * True only when a real provider exists for this plugin (a factory in
      * src/lib/initialize-plugins.ts + a config UI). Entries without one are
@@ -70,6 +70,14 @@ export interface PluginManifestEntry {
      * Every plugin in the manifest has a provider today.
      */
     hasProvider?: boolean;
+    /**
+     * How this plugin actually works. Used by the settings UI to set expectations.
+     * - automatic: fires via the trigger engine (ATSIntegration.execute)
+     * - manual: recruiter-initiated from a specific UI (schedule modal, application page, etc.)
+     * - feed: public feed that an external system crawls (Indeed)
+     * - hybrid: some automatic + some manual pieces
+     */
+    workflow?: "automatic" | "manual" | "feed" | "hybrid";
 }
 
 // ── Factory function type ─────────────────────────────────────────────────────
