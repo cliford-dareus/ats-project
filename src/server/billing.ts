@@ -1,130 +1,97 @@
 import "server-only";
 
-import { db } from "@/drizzle";
-import { organization, job_listings, candidates, organization_member } from "@/drizzle/schema";
-import { eq, and, isNull, count } from "drizzle-orm";
-import { getPlan, type PlanId, type PlanLimits } from "@/lib/billing/plans";
+// ───────────────────────────────────────────────────────────────────────────────
+// Compatibility shim for the original billing foundation on this branch.
+//
+// The shipped implementation lives in:
+//   • Plan definitions:  src/lib/billing/plans.ts
+//   • Entitlements:      src/server/billing/entitlements.ts
+//   • Stripe sync:       src/app/api/webhooks/stripe/route.ts
+//   • Checkout/portal:   src/server/actions/billing-actions.ts
+//
+// The helpers below keep the foundation's names working, mapped onto the
+// real entitlements. Prefer importing the entitlements module directly in
+// new code. Note the plan model changed: plans are now
+// starter | growth | scale (matching the pricing page), members and
+// candidates are not capped, and AI usage is metered in credits.
+// ───────────────────────────────────────────────────────────────────────────────
+
+import {
+    check_active_job_limit,
+    get_org_entitlements,
+    has_plan_feature,
+} from "@/server/billing/entitlements";
+import type { PlanFeatureKey, PlanKey } from "@/lib/billing/plans";
+
+export {
+    get_org_entitlements,
+    check_active_job_limit,
+    consume_ai_credit,
+    get_usage,
+    has_plan_feature,
+    plugin_allowed,
+    count_active_jobs,
+    active_job_limit_message,
+    feature_upgrade_message,
+    ai_credits_exhausted_message,
+} from "@/server/billing/entitlements";
+export type {
+    OrgEntitlements,
+    ActiveJobLimitCheck,
+    UsageSnapshot,
+} from "@/server/billing/entitlements";
 
 /**
- * Current plan for an organization.
- *
- * Today this reads a simple column (or defaults to free). When Clerk Billing
- * is enabled, replace the body with a lookup of the org's active subscription
- * / plan from Clerk (auth().has({ plan }) or a stored webhook-synced value).
+ * The plan whose limits/features currently apply to the org
+ * (trial → growth; past-due grace → stored plan; expired/canceled → starter).
  */
-export async function getOrgPlan(orgId: string): Promise<PlanId> {
-    // TODO: read from organization.plan or a billing table once the column exists.
-    // For now every org is on free until the schema migration lands and
-    // a plan is assigned (manually or via Clerk Billing webhook).
-    const row = await db
-        .select({ clerk_id: organization.clerk_id })
-        .from(organization)
-        .where(eq(organization.clerk_id, orgId))
-        .limit(1);
-
-    if (!row.length) return "free";
-    // Placeholder — once `plan` column exists, return row[0].plan ?? "free"
-    return "free";
+export async function getOrgPlan(orgId: string): Promise<PlanKey> {
+    const entitlements = await get_org_entitlements(orgId);
+    return entitlements.effective_plan;
 }
 
 export type LimitCheckResult =
     | { allowed: true }
     | { allowed: false; reason: string; limit: number | null; current: number };
 
-async function countOpenJobs(orgId: string): Promise<number> {
-    const [row] = await db
-        .select({ value: count() })
-        .from(job_listings)
-        .where(and(eq(job_listings.organization, orgId), isNull(job_listings.deleted_at)));
-    return Number(row?.value ?? 0);
-}
-
-async function countCandidates(orgId: string): Promise<number> {
-    const [row] = await db
-        .select({ value: count() })
-        .from(candidates)
-        .where(and(eq(candidates.organization, orgId), isNull(candidates.deleted_at)));
-    return Number(row?.value ?? 0);
-}
-
-async function countMembers(orgId: string): Promise<number> {
-    const [row] = await db
-        .select({ value: count() })
-        .from(organization_member)
-        .where(eq(organization_member.organization_id, orgId));
-    return Number(row?.value ?? 0);
-}
-
-/**
- * Check whether the organization is allowed to create another open job.
- */
 export async function checkCanCreateJob(orgId: string): Promise<LimitCheckResult> {
-    const plan = getPlan(await getOrgPlan(orgId));
-    const limit = plan.limits.max_open_jobs;
-    if (limit === null) return { allowed: true };
+    const check = await check_active_job_limit(orgId);
+    if (check.allowed) return { allowed: true };
+    return {
+        allowed: false,
+        reason: "Active job limit reached for the current plan.",
+        limit: check.limit,
+        current: check.used,
+    };
+}
 
-    const current = await countOpenJobs(orgId);
-    if (current >= limit) {
-        return {
-            allowed: false,
-            reason: `${plan.name} plan is limited to ${limit} open jobs.`,
-            limit,
-            current,
-        };
-    }
+/** The shipped plans do not cap candidates; applications are never blocked. */
+export async function checkCanAddCandidate(
+    _orgId: string,
+): Promise<LimitCheckResult> {
     return { allowed: true };
 }
 
-/**
- * Check whether the organization can add another candidate.
- */
-export async function checkCanAddCandidate(orgId: string): Promise<LimitCheckResult> {
-    const plan = getPlan(await getOrgPlan(orgId));
-    const limit = plan.limits.max_candidates;
-    if (limit === null) return { allowed: true };
-
-    const current = await countCandidates(orgId);
-    if (current >= limit) {
-        return {
-            allowed: false,
-            reason: `${plan.name} plan is limited to ${limit.toLocaleString()} candidates.`,
-            limit,
-            current,
-        };
-    }
+/** The shipped plans do not cap members ("no per-seat penalties"). */
+export async function checkCanInviteMember(
+    _orgId: string,
+): Promise<LimitCheckResult> {
     return { allowed: true };
 }
 
-/**
- * Check whether the organization can invite another member.
- */
-export async function checkCanInviteMember(orgId: string): Promise<LimitCheckResult> {
-    const plan = getPlan(await getOrgPlan(orgId));
-    const limit = plan.limits.max_members;
-    if (limit === null) return { allowed: true };
+const LEGACY_FEATURE_MAP: Record<string, PlanFeatureKey | "always"> = {
+    automation_rules: "always",
+    advanced_reports: "always",
+    job_syndication: "syndication",
+    background_checks: "background_checks",
+};
 
-    const current = await countMembers(orgId);
-    if (current >= limit) {
-        return {
-            allowed: false,
-            reason: `${plan.name} plan is limited to ${limit} members.`,
-            limit,
-            current,
-        };
-    }
-    return { allowed: true };
-}
-
-/**
- * Feature flag style checks (boolean capabilities).
- */
 export async function hasFeature(
     orgId: string,
-    feature: keyof Pick<
-        PlanLimits,
-        "automation_rules" | "job_syndication" | "background_checks" | "advanced_reports"
-    >
+    feature: string,
 ): Promise<boolean> {
-    const plan = getPlan(await getOrgPlan(orgId));
-    return plan.limits[feature];
+    const mapped = LEGACY_FEATURE_MAP[feature] ?? feature;
+    if (mapped === "always") return true;
+    const entitlements = await get_org_entitlements(orgId);
+    return has_plan_feature(entitlements, mapped as PlanFeatureKey);
 }

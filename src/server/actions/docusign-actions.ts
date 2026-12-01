@@ -59,6 +59,11 @@ import {
 } from "@/server/docusign";
 import { record_activity } from "@/server/activity/record-activity";
 import type { DocuSignEnvelopeState, DocuSignEnvironment } from "@/types";
+import {
+    feature_upgrade_message,
+    get_org_entitlements,
+    has_plan_feature,
+} from "@/server/billing/entitlements";
 
 type DocuSignPluginConfig = {
     integrationKey: string;
@@ -336,6 +341,15 @@ export async function send_docusign_offer_action(
 ): Promise<{ success: boolean; message: string; envelope?: DocuSignEnvelopeState }> {
     const { orgId, userId } = await getAuthOrThrow();
     await requirePermission("application:edit");
+
+    // Plan gate: DocuSign offer letters are a Scale feature. Only
+    // SENDING is gated — refresh/void/read stay allowed so an
+    // in-flight envelope is never stranded by a downgrade.
+    const ent = await get_org_entitlements(orgId);
+    if (!has_plan_feature(ent, "docusign")) {
+        return { success: false, message: feature_upgrade_message("docusign") };
+    }
+
     await assertApplicationBelongsToOrg(applicationId, orgId);
 
     if (!input.confirmFinal) {

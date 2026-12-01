@@ -12,7 +12,7 @@ export type ActivityLogEntry = {
     id: number;
     actor_name: string;
     action: string;
-    entity_type: "job" | "candidate" | "application" | "interview" | "plugin";
+    entity_type: "job" | "candidate" | "application" | "interview" | "plugin" | "billing";
     entity_id: number;
     summary: string;
     created_at: Date;
@@ -59,6 +59,7 @@ export const get_activity_log = async (
         application: new Set(),
         interview: new Set(),
         plugin: new Set(),
+        billing: new Set(),
     };
     for (const row of rows) idsByType[row.entity_type].add(row.entity_id);
 
@@ -126,7 +127,13 @@ export const get_activity_log = async (
             entity_id: row.entity_id,
             summary: row.summary,
             created_at: row.created_at,
-            entity_href: hrefs.get(`${row.entity_type}:${row.entity_id}`) ?? null,
+            // Billing entries link to the org's billing settings (the
+            // entity is the org's own billing row — it exists as long
+            // as the org does, so no existence check is needed).
+            entity_href:
+                row.entity_type === "billing"
+                    ? "/settings/billing"
+                    : (hrefs.get(`${row.entity_type}:${row.entity_id}`) ?? null),
         })),
     };
 };

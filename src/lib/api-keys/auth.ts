@@ -9,6 +9,12 @@
 //   from a query/body parameter — a key can only ever act as its own org.
 //
 //   • 401 unknown / revoked / expired key (or missing/malformed header)
+//   • 403 plan gate: API access not included in the org's effective
+//     plan, or this key ranks beyond the plan's api_keys limit. On
+//     downgrade the OLDEST active keys keep working — keys are ranked
+//     by creation (created_at, then id) and only keys ranked at or
+//     beyond the limit are rejected. Revoked/expired keys don't
+//     consume slots.
 //   • 403 key lacks the endpoint's scope — never a silent downgrade
 //   • 429 rate limit: 300 req/min per key; auth attempts (unknown keys
 //     included) are also limited to 60/min per IP, so guessing a key is
@@ -23,9 +29,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { rate_limit } from "@/lib/rate-limit";
 import {
+    db_count_active_api_keys_before,
     db_get_api_key_by_hash,
     db_touch_api_key_last_used,
 } from "@/server/queries/drizzle/api-key-queries";
+import { get_org_entitlements } from "@/server/billing/entitlements";
 import { hash_api_key, parse_bearer_api_key } from "./keys";
 import type { ApiKeyScope } from "./scopes";
 
@@ -115,7 +123,48 @@ export const authenticate_api_key = async (
         };
     }
 
-    // ── 4. Scope — a key that lacks the endpoint's scope is a 403 ────────
+    // ── 4. Plan gate — the org comes from the key row, entitlements
+    //        from the org's effective plan. A plan without API access
+    //        (api_keys limit 0) rejects every key; otherwise the rank
+    //        rule applies: keys ranked (by creation) at or beyond the
+    //        limit are rejected, so on downgrade the oldest keys keep
+    //        working. Revoked/expired keys consume no slots. ──────────
+    const ent = await get_org_entitlements(row.organization);
+    if (ent.limits.api_keys === 0) {
+        console.warn("[api-keys] API access not in plan", {
+            keyId: row.id,
+            keyPrefix: row.key_prefix,
+        });
+        return {
+            ok: false,
+            response: jsonError(
+                "API access is not included in your current plan",
+                403,
+            ),
+        };
+    }
+    const rank = await db_count_active_api_keys_before(
+        row.organization,
+        row.created_at,
+        row.id,
+    );
+    if (rank >= ent.limits.api_keys) {
+        console.warn("[api-keys] API key beyond plan limit", {
+            keyId: row.id,
+            keyPrefix: row.key_prefix,
+            rank,
+            limit: ent.limits.api_keys,
+        });
+        return {
+            ok: false,
+            response: jsonError(
+                "This API key exceeds your plan's API key limit",
+                403,
+            ),
+        };
+    }
+
+    // ── 5. Scope — a key that lacks the endpoint's scope is a 403 ────────
     const scopes = (row.scopes ?? []) as ApiKeyScope[];
     if (!scopes.includes(requiredScope)) {
         console.warn("[api-keys] API key missing scope", {
@@ -132,7 +181,7 @@ export const authenticate_api_key = async (
         };
     }
 
-    // ── 5. Per-key rate limit ────────────────────────────────────────────
+    // ── 6. Per-key rate limit ────────────────────────────────────────────
     if (
         !(await rate_limit(
             `api-key:${row.id}`,
@@ -146,7 +195,7 @@ export const authenticate_api_key = async (
         };
     }
 
-    // ── 6. Best-effort last-used stamp — never fails the request ─────────
+    // ── 7. Best-effort last-used stamp — never fails the request ─────────
     try {
         await db_touch_api_key_last_used(row.id);
     } catch (err) {

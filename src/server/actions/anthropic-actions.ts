@@ -14,6 +14,11 @@ import { get_candidate_details } from "@/server/queries/mongo/candidate-details"
 import { db_get_org_plugin_state } from "@/server/queries/drizzle/plugin-queries";
 import { getAuthOrThrow, requirePermission } from "@/server/permissions";
 import { record_activity } from "@/server/activity/record-activity";
+import {
+    feature_upgrade_message,
+    get_org_entitlements,
+    has_plan_feature,
+} from "@/server/billing/entitlements";
 import { and, desc, eq, sql } from "drizzle-orm";
 import type { InterviewPrepDTO } from "@/types";
 
@@ -40,6 +45,14 @@ export async function generate_interview_prep_action(
     applicationId: number,
 ): Promise<{ success: boolean; prep?: InterviewPrepDTO; message: string }> {
     const { orgId } = await requirePermission("candidate:evaluate");
+
+    // Plan gate: Claude screening is part of AI scoring (Growth+). The
+    // call runs on the org's own Anthropic key, so no AI credit is
+    // consumed — this is a tier gate only.
+    const ent = await get_org_entitlements(orgId);
+    if (!has_plan_feature(ent, "ai_scoring")) {
+        return { success: false, message: feature_upgrade_message("ai_scoring") };
+    }
 
     const [application] = await get_application_by_id(applicationId, orgId);
     if (!application) {

@@ -23,6 +23,7 @@ export type Permission =
     | "report:generate"
     | "settings:manage"
     | "plugin:manage"
+    | "billing:manage"
     | "member:invite"
     | "member:manage"
     | "member:view"
@@ -37,7 +38,7 @@ export const ROLE_PERMISSIONS: Record<string, Permission[]> = {
         "interview:schedule", "interview:view", "interview:cancel",
         "communication:view", "communication:send", "communication:manage",
         "report:view", "report:generate",
-        "settings:manage", "plugin:manage",
+        "settings:manage", "plugin:manage", "billing:manage",
         "member:invite", "member:manage", "member:view",
     ],
     "org:recruiter": [

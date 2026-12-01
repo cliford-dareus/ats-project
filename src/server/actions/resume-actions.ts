@@ -8,6 +8,13 @@ import { create_candidate_details, get_candidate_details, update_candidate_detai
 import { CACHE_TAGS, revalidateDbCache } from '@/lib/cache';
 import { canEditCandidate } from '@/server/permissions';
 import { generate, summarizeFromResume } from '@/server/resume-processing';
+import { record_activity } from '@/server/activity/record-activity';
+import {
+    AI_CREDITS_METRIC,
+    ai_credits_exhausted_message,
+    consume_ai_credit,
+    get_usage,
+} from '@/server/billing/entitlements';
 
 // NOTE: the pure resume logic (summarizeFromResume, generate, extractResumeText,
 // score_resume) lives in `@/server/resume-processing` — a plain server-only
@@ -47,6 +54,20 @@ export const create_application_summary = async (candidate_id: number) => {
 
     if (!candidate.cv_path || candidate.cv_path.startsWith('no-resume-')) {
         return { success: false, error: 'No resume attached to this candidate' };
+    }
+
+    // Plan metering: this summarize runs on the PLATFORM Gemini key, so
+    // it consumes one AI credit. Exhausted credits skip the AI call —
+    // the candidate/application data is untouched.
+    if (!(await consume_ai_credit(orgId))) {
+        const usage = await get_usage(orgId, AI_CREDITS_METRIC);
+        await record_activity({
+            action: 'billing.ai_credits_exhausted',
+            entity_type: 'candidate',
+            entity_id: candidate_id,
+            summary: 'AI resume parsing skipped — monthly AI credits exhausted',
+        });
+        return { success: false, error: ai_credits_exhausted_message(usage) };
     }
 
     // Summarize the resume
@@ -134,6 +155,19 @@ export const generate_missing_fields = async (candidate_id: number, missing_fiel
     const candidateDetails = await get_candidate_details(candidate_id);
     if (!candidateDetails) {
         return { success: false, error: 'Candidate details not found' };
+    }
+
+    // Plan metering: field generation also runs on the PLATFORM Gemini
+    // key — one AI credit per call, same exhausted behavior as above.
+    if (!(await consume_ai_credit(orgId))) {
+        const usage = await get_usage(orgId, AI_CREDITS_METRIC);
+        await record_activity({
+            action: 'billing.ai_credits_exhausted',
+            entity_type: 'candidate',
+            entity_id: candidate_id,
+            summary: 'AI resume parsing skipped — monthly AI credits exhausted',
+        });
+        return { success: false, error: ai_credits_exhausted_message(usage) };
     }
 
     // generate the missing fields

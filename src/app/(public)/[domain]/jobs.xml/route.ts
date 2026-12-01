@@ -36,6 +36,10 @@ import {
     getIndeedOmissionReasons,
 } from "@/lib/indeed-feed";
 import { resolveCompanyName } from "@/lib/org-branding";
+import {
+    get_org_entitlements,
+    has_plan_feature,
+} from "@/server/billing/entitlements";
 
 // The feed must reflect the current DB on every poll — never a stale
 // statically rendered copy.
@@ -57,6 +61,15 @@ export async function GET(
         .where(eq(organization.subdomain, domain))
         .limit(1);
     if (!org) {
+        return new NextResponse("Organization not found", { status: 404 });
+    }
+
+    // Plan gate: job syndication is a Growth+ feature. An org without
+    // it gets the exact same 404 as an unknown subdomain — the feed
+    // simply does not exist for them, and the response must not leak
+    // that the org (or a paid feature) is there.
+    const ent = await get_org_entitlements(org.clerk_id);
+    if (!has_plan_feature(ent, "syndication")) {
         return new NextResponse("Organization not found", { status: 404 });
     }
 

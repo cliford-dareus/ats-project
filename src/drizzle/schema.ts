@@ -312,6 +312,9 @@ export const attachments = mysqlTable('attachments', {
     id: int('id').primaryKey().autoincrement(),
     file_name: varchar({ length: 255 }).notNull(),
     file_url: varchar({ length: 255 }).notNull(),
+    // Byte size captured at upload (migration 0025). Nullable: rows created
+    // before size capture have no recorded size (no R2 backfill yet).
+    file_size: int('file_size'),
     candidate_id: int().notNull().references(() => candidates.id, { onDelete: 'cascade' }),
     attachment_type: mysqlEnum('attachment_type', ['RESUME', 'COVER_LETTER', 'OFFER_LETTER', "OTHER"]),
 });
@@ -912,7 +915,7 @@ export const activity_log = mysqlTable('activity_log', {
     actor_id: varchar('actor_id', { length: 255 }).notNull(),
     actor_name: varchar('actor_name', { length: 255 }).notNull(),
     action: varchar('action', { length: 64 }).notNull(),
-    entity_type: mysqlEnum('entity_type', ['job', 'candidate', 'application', 'interview', 'plugin']).notNull(),
+    entity_type: mysqlEnum('entity_type', ['job', 'candidate', 'application', 'interview', 'plugin', 'billing']).notNull(),
     entity_id: int('entity_id').notNull(),
     summary: varchar('summary', { length: 512 }).notNull(),
     created_at: timestamp('created_at').defaultNow().notNull(),
@@ -1095,3 +1098,88 @@ export const org_api_keys_relations = relations(org_api_keys, ({ one }) => ({
         references: [organization.clerk_id],
     }),
 }));
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Billing (Stripe Billing direct + plan limits, migration 0025).
+//
+// org_billing is the local mirror of the org's Stripe subscription — the
+// BullMQ worker has no Clerk session and cannot ask Stripe on every job,
+// so entitlements are always resolved from this row (written by the
+// Stripe webhook, retrieve-then-upsert; see src/server/billing).
+//
+//   • One row per org (unique organization FK, cascade on org delete).
+//   • `plan`/`status` are OUR enums, mapped from Stripe on every sync:
+//     Stripe incomplete_expired/unpaid/paused collapse into 'incomplete'.
+//   • The no-card app trial is a row with plan 'growth', status
+//     'trialing', no Stripe ids, trial_end = creation + 14 days. When the
+//     org checks out during the trial, the Stripe subscription is created
+//     with trial_end set to the app trial's end, so charging starts
+//     exactly when the trial does.
+//   • `grace_until` is set when a payment fails (past_due): full
+//     entitlements until then, Starter limits after. Data is never
+//     deleted on downgrade — limits only block new usage.
+// ─────────────────────────────────────────────────────────────────────────────
+export const org_billing = mysqlTable('org_billing', {
+    id: int('id').primaryKey().autoincrement(),
+    organization: varchar('organization', { length: 255 })
+        .notNull()
+        .unique()
+        .references(() => organization.clerk_id, { onDelete: 'cascade' }),
+    plan: mysqlEnum('plan', ['starter', 'growth', 'scale']).notNull().default('growth'),
+    status: mysqlEnum('status', ['trialing', 'active', 'past_due', 'canceled', 'incomplete']).notNull().default('trialing'),
+    stripe_customer_id: varchar('stripe_customer_id', { length: 255 }).unique(),
+    stripe_subscription_id: varchar('stripe_subscription_id', { length: 255 }).unique(),
+    stripe_price_id: varchar('stripe_price_id', { length: 255 }),
+    current_period_start: timestamp('current_period_start'),
+    current_period_end: timestamp('current_period_end'),
+    trial_end: timestamp('trial_end'),
+    cancel_at_period_end: boolean('cancel_at_period_end').notNull().default(false),
+    grace_until: timestamp('grace_until'),
+    created_at: timestamp('created_at').defaultNow().notNull(),
+    updated_at: timestamp('updated_at').defaultNow().onUpdateNow().notNull(),
+});
+
+export const org_billing_relations = relations(org_billing, ({ one }) => ({
+    organization: one(organization, {
+        fields: [org_billing.organization],
+        references: [organization.clerk_id],
+    }),
+}));
+
+// Metered usage counters, one row per (org, metric, usage period).
+// period_start anchors to the org's billing cycle: monthly windows from
+// the subscription's period start (or the trial start), calendar month
+// once the org is on Starter limits without a subscription — resolved in
+// src/server/billing/entitlements.ts. Increments are atomic upserts; the
+// credit check locks the row (SELECT ... FOR UPDATE) so concurrent
+// consumers can never overspend a limit.
+export const org_usage = mysqlTable('org_usage', {
+    id: int('id').primaryKey().autoincrement(),
+    organization: varchar('organization', { length: 255 })
+        .notNull()
+        .references(() => organization.clerk_id, { onDelete: 'cascade' }),
+    metric: varchar('metric', { length: 64 }).notNull(),
+    period_start: timestamp('period_start').notNull(),
+    count: int('count').notNull().default(0),
+    created_at: timestamp('created_at').defaultNow().notNull(),
+    updated_at: timestamp('updated_at').defaultNow().onUpdateNow().notNull(),
+}, (table) => ({
+    org_metric_period_unique: unique('org_usage_org_metric_period_unique').on(table.organization, table.metric, table.period_start),
+}));
+
+export const org_usage_relations = relations(org_usage, ({ one }) => ({
+    organization: one(organization, {
+        fields: [org_usage.organization],
+        references: [organization.clerk_id],
+    }),
+}));
+
+// Stripe webhook idempotency ledger: the route inserts the event id
+// BEFORE processing (unique), so a redelivered event is a 200 no-op
+// instead of a double-applied subscription change.
+export const stripe_webhook_events = mysqlTable('stripe_webhook_events', {
+    id: int('id').primaryKey().autoincrement(),
+    event_id: varchar('event_id', { length: 255 }).notNull().unique(),
+    type: varchar('type', { length: 128 }).notNull(),
+    processed_at: timestamp('processed_at').defaultNow().notNull(),
+});

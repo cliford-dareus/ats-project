@@ -1,47 +1,79 @@
 # Billing & Plan Limits
 
-This branch adds the foundation for organization-level plans and resource limits.
+Applico bills organizations on flat subscription tiers through **Stripe
+Billing** (direct integration — Checkout, Billing Portal, and webhooks).
+Members are never capped ("no per-seat penalties"); limits apply to active
+jobs, metered AI credits, API keys, and feature gates.
 
 ## Plans
 
-Defined in `src/lib/billing/plans.ts`:
+Defined in `src/lib/billing/plans.ts` — the single source of truth read by
+both the pricing page and every enforcement check.
 
-| Plan | Open jobs | Candidates | Members | AI scores / mo | Automation | Syndication | Background checks | Advanced reports |
-|------|-----------|------------|---------|----------------|------------|-------------|-------------------|------------------|
-| Free | 3 | 100 | 3 | 50 | No | No | No | No |
-| Starter | 15 | 1,000 | 10 | 500 | Yes | Yes | No | Yes |
-| Pro | 50 | 10,000 | 50 | 5,000 | Yes | Yes | Yes | Yes |
-| Enterprise | Unlimited | Unlimited | Unlimited | Unlimited | Yes | Yes | Yes | Yes |
+| Plan | Price (monthly / annual) | Active jobs | AI credits / mo | API keys | Gated features |
+|------|--------------------------|-------------|-----------------|----------|----------------|
+| Starter | $99 / $79 | 3 | 150 | 0 | — |
+| Growth | $249 / $199 | Unlimited | 1,000 | 3 | AI scoring & screening, job syndication, Slack/Teams notifications |
+| Scale | $499 / $399 | Unlimited | 5,000 | 10 | Everything in Growth + outbound webhooks, background checks, DocuSign, SSO |
 
-`null` in code means unlimited.
+Every organization starts on a **14-day Growth trial, no card required**
+(existing orgs were backfilled with a trial at migration time; new orgs get
+the trial row at creation). Subscribing during the trial carries the
+remaining trial into Stripe, so charging starts when the trial ends.
 
-## Server enforcement
+Trial expiry, cancellation, or a failed payment past the **7-day grace
+period** drops the org to Starter limits. Data is never deleted: jobs
+already open stay open, only new publishes are blocked until the org is
+under its limit.
 
-`src/server/billing.ts` provides:
+AI credits meter platform-key AI operations (resume parsing/summarizing).
+When credits run out, applications are still accepted — AI processing is
+skipped and the skip is recorded. AI scoring runs on the org's own
+provider keys and is gated by plan (Growth+), not metered.
 
-- `getOrgPlan(orgId)` — currently returns `"free"` (placeholder)
-- `checkCanCreateJob(orgId)`
-- `checkCanAddCandidate(orgId)`
-- `checkCanInviteMember(orgId)`
-- `hasFeature(orgId, feature)` for boolean capabilities
+## How it works
 
-Call these from the relevant server actions before performing the mutation.
+- **Schema** (migration `0025`): `org_billing` (plan, status, Stripe ids,
+  periods, trial/grace dates), `org_usage` (monthly counters), and
+  `stripe_webhook_events` (webhook idempotency).
+- **Entitlements** (`src/server/billing/entitlements.ts`): resolves the
+  effective plan from the stored billing row — worker-safe, no Clerk
+  session needed, so BullMQ jobs enforce the same limits as server actions.
+- **Stripe sync** (`src/app/api/webhooks/stripe/route.ts`): signature
+  verified before any write, events deduplicated, subscription state
+  re-retrieved from Stripe and upserted (event payloads are never trusted
+  for state). `invoice.payment_failed` starts the grace clock.
+- **Checkout & portal** (`src/server/actions/billing-actions.ts`):
+  `billing:manage`-gated; plan changes and payment methods go through the
+  Stripe Billing Portal.
+- **Enforcement**: active-job limit on every path into OPEN; plugin gates
+  at toggle time and again at worker dispatch (a downgrade stops gated
+  integrations from firing); AI credits consumed before platform AI calls;
+  API-key limits enforced in key creation and in v1 API auth; syndication,
+  outbound webhooks, background checks, and DocuSign gated at their
+  initiation points.
+- **UI**: Settings → Billing shows the current plan, trial/grace status,
+  usage meters, and upgrade/portal actions. The public pricing page renders
+  from the same plan config, so it cannot promise what the code does not
+  enforce.
 
-## UI
+`src/server/billing.ts` is a compatibility shim over the entitlements
+module for the helper names from this branch's original foundation.
 
-`/settings/billing` shows the current plan and a comparison of all plans.
+## Stripe setup
 
-## Next integration steps
+1. Create three products (Starter, Growth, Scale), each with a monthly and
+   an annual recurring price.
+2. Set the environment variables documented in `.env.example`:
+   `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, and the six
+   `STRIPE_PRICE_*` ids.
+3. Register the webhook endpoint `https://app.<domain>/api/webhooks/stripe`
+   for: `checkout.session.completed`, `customer.subscription.created`,
+   `customer.subscription.updated`, `customer.subscription.deleted`,
+   `customer.subscription.trial_will_end`, `invoice.paid`,
+   `invoice.payment_failed`.
+4. Configure the Customer Portal (plan switching, payment methods,
+   cancellation) in the Stripe dashboard.
 
-1. **Schema** — Add a `plan` column to the `organization` table (or a separate `organization_billing` table) and update `getOrgPlan()` to read it.
-2. **Enforcement** — Import and call the check functions inside:
-   - Job creation action
-   - Candidate creation / CSV import
-   - Member invite flow
-   - AI scoring trigger (monthly quota)
-3. **Clerk Billing (recommended)** — Enable Billing for Organizations in the Clerk Dashboard, create matching plans, and either:
-   - Use `auth().has({ plan: "pro" })` directly, or
-   - Sync the active plan into your DB via the Clerk Billing webhook so limits stay consistent even in background jobs.
-4. **Upgrade flow** — Add a checkout / pricing table (Clerk’s `<PricingTable for="organization" />` is the fastest path).
-
-Until the schema and Clerk wiring are done, every organization is treated as being on the Free plan.
+Without Stripe env vars the app still enforces trials and Starter limits;
+checkout and portal actions report that billing is not configured.

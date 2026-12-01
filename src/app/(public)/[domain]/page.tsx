@@ -1,5 +1,5 @@
 import { db } from "@/drizzle/db";
-import { departments, job_listings } from "@/drizzle/schema";
+import { departments, job_listings, organization } from "@/drizzle/schema";
 import { and, eq, isNull } from "drizzle-orm";
 import { get_organization_by_subdomain_action } from "@/server/actions/organization_actions";
 import {
@@ -12,6 +12,10 @@ import {
 import { ROOT_DOMAIN } from "@/lib/marketing";
 import type { OpenJobResponseType } from "@/types";
 import OpenJobList from "./_components/open-job-list";
+import {
+    get_org_entitlements,
+    has_plan_feature,
+} from "@/server/billing/entitlements";
 
 // ── Google for Jobs (JobPosting JSON-LD) ────────────────────────────────────
 // One JobPosting entry per OPEN, non-trashed job listed on this page.
@@ -141,6 +145,21 @@ const CareerPage = async ({ params }: { params: Promise<{ domain: string }> }) =
         return <div>Tenant not found</div>;
     }
 
+    // Plan gate: Google for Jobs structured data is part of job
+    // syndication (Growth+). The tenant projection above carries no
+    // clerk_id, so resolve the org id from this page's own subdomain
+    // (the same resolution the jobs.xml feed uses) and check the
+    // org's entitlements. Without the feature the page renders
+    // identically minus the JSON-LD block.
+    const [orgRow] = await db
+        .select({ clerk_id: organization.clerk_id })
+        .from(organization)
+        .where(eq(organization.subdomain, domain))
+        .limit(1);
+    const syndicationEnabled = orgRow
+        ? has_plan_feature(await get_org_entitlements(orgRow.clerk_id), "syndication")
+        : false;
+
     // Branding comes from the org resolved from this page's own subdomain.
     // The tagline (when set) renders as the hero lede, and the logo renders
     // above the name; with neither set the layout stays name-only — no copy
@@ -182,9 +201,10 @@ const CareerPage = async ({ params }: { params: Promise<{ domain: string }> }) =
     return (
         <main style={{ fontFamily: resolveFontFamily(tenant.font_family) }}>
             {/* JobPosting structured data for Google for Jobs — one entry
-                per OPEN job below. The `<` escape keeps a description from
-                ever closing the script tag. */}
-            {openRoleCount > 0 && (
+                per OPEN job below, emitted only when the org's plan
+                includes syndication. The `<` escape keeps a description
+                from ever closing the script tag. */}
+            {openRoleCount > 0 && syndicationEnabled && (
                 <script
                     type="application/ld+json"
                     dangerouslySetInnerHTML={{

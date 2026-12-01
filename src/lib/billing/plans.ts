@@ -1,117 +1,211 @@
-// ───────────────────────────────────────────────────────────────────────────────
-// Billing plans and resource limits for multi-tenant ATS organizations.
+// ─────────────────────────────────────────────────────────────────────────────
+// Billing plan config — the SINGLE source of truth for plans, prices,
+// limits, and feature gates (feat: Stripe Billing + plan limits).
 //
-// This is the source of truth for what each plan allows. Enforcement
-// happens server-side (see src/server/billing.ts). The plan stored on
-// the organization (or returned by Clerk Billing later) is looked up
-// here to decide whether an action is allowed.
+// Both the public pricing page and every server-side enforcement check
+// read from this module, so the marketing page can never again promise a
+// limit or feature the code does not enforce.
 //
-// Limits use `null` to mean unlimited.
-// ───────────────────────────────────────────────────────────────────────────────
+// This file is pure data + pure helpers: no env reads, no DB, no Clerk —
+// it is safe to import from client components. Stripe price IDs are
+// resolved from env in @/lib/billing/stripe (server-only).
+//
+// Product decisions baked in here (user-approved):
+//   • Flat tiers, unlimited team members — no per-seat pricing.
+//   • Every org gets a 14-day Growth trial, no card required.
+//   • AI credits meter PLATFORM-key AI operations (the Gemini resume
+//     parse/summarize path). AI scoring runs on the org's own plugin API
+//     keys (BYOK), so it is a tier feature (Growth+), not metered.
+// ─────────────────────────────────────────────────────────────────────────────
 
-export type PlanId = "free" | "starter" | "pro" | "enterprise";
+export type PlanKey = "starter" | "growth" | "scale";
+export type BillingInterval = "monthly" | "annual";
 
-export type PlanLimits = {
-    /** Maximum open (non-trashed) jobs. null = unlimited */
-    max_open_jobs: number | null;
-    /** Maximum candidates (non-trashed). null = unlimited */
-    max_candidates: number | null;
-    /** Maximum organization members. null = unlimited */
-    max_members: number | null;
-    /** Monthly AI resume scores. null = unlimited */
-    max_ai_scores_per_month: number | null;
-    /** Whether automation rules are available */
-    automation_rules: boolean;
-    /** Whether external job-board syndication (Indeed/LinkedIn) is available */
-    job_syndication: boolean;
-    /** Whether background checks (Checkr/Sterling) can be initiated */
-    background_checks: boolean;
-    /** Whether advanced reports / exports are available */
-    advanced_reports: boolean;
-};
+export type PlanFeatureKey =
+    | "ai_scoring"
+    | "syndication"
+    | "chat_notifications"
+    | "outbound_webhooks"
+    | "background_checks"
+    | "docusign"
+    | "sso";
 
-export type Plan = {
-    id: PlanId;
+export interface PlanLimits {
+    /** Max OPEN (non-trashed) jobs. null = unlimited. Drafts never count. */
+    active_jobs: number | null;
+    /** Platform-key AI operations per usage period (resume parse/summarize). */
+    ai_credits_monthly: number;
+    /** Max non-revoked inbound API keys. 0 = API access not included. */
+    api_keys: number;
+}
+
+export interface PlanConfig {
+    key: PlanKey;
     name: string;
-    description: string;
-    /** Monthly price in USD cents. 0 = free. null = custom / contact sales */
-    price_cents_monthly: number | null;
+    tagline: string;
+    /** Display price per month, in USD cents, by billing interval. */
+    price_cents: Record<BillingInterval, number>;
     limits: PlanLimits;
-};
+    features: Record<PlanFeatureKey, boolean>;
+    /** Honest, code-backed feature bullets for the pricing page + settings. */
+    display_features: string[];
+    /** Env var holding this plan's Stripe price id, by interval. */
+    stripe_price_env: Record<BillingInterval, string>;
+    highlighted?: boolean;
+    badge?: string;
+}
 
-export const PLANS: Record<PlanId, Plan> = {
-    free: {
-        id: "free",
-        name: "Free",
-        description: "For trying the product with a small team.",
-        price_cents_monthly: 0,
-        limits: {
-            max_open_jobs: 3,
-            max_candidates: 100,
-            max_members: 3,
-            max_ai_scores_per_month: 50,
-            automation_rules: false,
-            job_syndication: false,
-            background_checks: false,
-            advanced_reports: false,
-        },
-    },
+/** Length of the no-card trial every org gets, in days. */
+export const TRIAL_DAYS = 14;
+/** Plan whose entitlements apply during the trial. */
+export const TRIAL_PLAN: PlanKey = "growth";
+/** Days of full entitlements after a failed payment before Starter limits apply. */
+export const PAST_DUE_GRACE_DAYS = 7;
+
+export const PLANS: Record<PlanKey, PlanConfig> = {
     starter: {
-        id: "starter",
+        key: "starter",
         name: "Starter",
-        description: "For small teams hiring regularly.",
-        price_cents_monthly: 4900,
-        limits: {
-            max_open_jobs: 15,
-            max_candidates: 1000,
-            max_members: 10,
-            max_ai_scores_per_month: 500,
-            automation_rules: true,
-            job_syndication: true,
+        tagline: "Ideal for early startups with 1 to 3 active open positions.",
+        price_cents: { monthly: 9900, annual: 7900 },
+        limits: { active_jobs: 3, ai_credits_monthly: 150, api_keys: 0 },
+        features: {
+            ai_scoring: false,
+            syndication: false,
+            chat_notifications: false,
+            outbound_webhooks: false,
             background_checks: false,
-            advanced_reports: true,
+            docusign: false,
+            sso: false,
+        },
+        display_features: [
+            "Up to 3 active job postings",
+            "Drag-and-drop candidate pipeline",
+            "AI resume parsing (150/mo)",
+            "Branded careers page",
+            "Screening questions",
+            "Candidate email loops & templates",
+            "Automations, reports & exports",
+            "Unlimited team members",
+        ],
+        stripe_price_env: {
+            monthly: "STRIPE_PRICE_STARTER_MONTHLY",
+            annual: "STRIPE_PRICE_STARTER_ANNUAL",
         },
     },
-    pro: {
-        id: "pro",
-        name: "Pro",
-        description: "For growing companies with multiple open roles.",
-        price_cents_monthly: 14900,
-        limits: {
-            max_open_jobs: 50,
-            max_candidates: 10000,
-            max_members: 50,
-            max_ai_scores_per_month: 5000,
-            automation_rules: true,
-            job_syndication: true,
-            background_checks: true,
-            advanced_reports: true,
+    growth: {
+        key: "growth",
+        name: "Growth",
+        tagline: "For fast-growing teams hiring continuously.",
+        price_cents: { monthly: 24900, annual: 19900 },
+        limits: { active_jobs: null, ai_credits_monthly: 1000, api_keys: 3 },
+        features: {
+            ai_scoring: true,
+            syndication: true,
+            chat_notifications: true,
+            outbound_webhooks: false,
+            background_checks: false,
+            docusign: false,
+            sso: false,
         },
+        display_features: [
+            "Unlimited active job postings",
+            "AI resume scoring & screening (your API keys)",
+            "AI resume parsing (1,000/mo)",
+            "Job syndication — Indeed feed & Google for Jobs",
+            "Slack & Teams notifications",
+            "API access (3 keys)",
+            "Everything in Starter",
+            "Unlimited team members",
+        ],
+        stripe_price_env: {
+            monthly: "STRIPE_PRICE_GROWTH_MONTHLY",
+            annual: "STRIPE_PRICE_GROWTH_ANNUAL",
+        },
+        highlighted: true,
+        badge: "Most Popular for SMBs",
     },
-    enterprise: {
-        id: "enterprise",
-        name: "Enterprise",
-        description: "Custom limits, SSO, and support. Contact sales.",
-        price_cents_monthly: null,
-        limits: {
-            max_open_jobs: null,
-            max_candidates: null,
-            max_members: null,
-            max_ai_scores_per_month: null,
-            automation_rules: true,
-            job_syndication: true,
+    scale: {
+        key: "scale",
+        name: "Scale",
+        tagline: "For established organizations with multi-team hiring.",
+        price_cents: { monthly: 49900, annual: 39900 },
+        limits: { active_jobs: null, ai_credits_monthly: 5000, api_keys: 10 },
+        features: {
+            ai_scoring: true,
+            syndication: true,
+            chat_notifications: true,
+            outbound_webhooks: true,
             background_checks: true,
-            advanced_reports: true,
+            docusign: true,
+            sso: true,
+        },
+        display_features: [
+            "Everything in Growth",
+            "AI resume parsing (5,000/mo)",
+            "API access (10 keys)",
+            "Outbound webhooks",
+            "Background checks (Checkr & Sterling)",
+            "DocuSign offer letters",
+            "SSO (SAML / OIDC)",
+            "Unlimited team members",
+        ],
+        stripe_price_env: {
+            monthly: "STRIPE_PRICE_SCALE_MONTHLY",
+            annual: "STRIPE_PRICE_SCALE_ANNUAL",
         },
     },
 };
 
-export const DEFAULT_PLAN_ID: PlanId = "free";
+export const PLAN_ORDER: PlanKey[] = ["starter", "growth", "scale"];
 
-export const getPlan = (id: string | null | undefined): Plan => {
-    if (id && id in PLANS) return PLANS[id as PlanId];
-    return PLANS[DEFAULT_PLAN_ID];
+export const is_plan_key = (value: unknown): value is PlanKey =>
+    value === "starter" || value === "growth" || value === "scale";
+
+/** Human label for a plan feature, for upgrade prompts. */
+export const PLAN_FEATURE_LABELS: Record<PlanFeatureKey, string> = {
+    ai_scoring: "AI resume scoring",
+    syndication: "Job syndication",
+    chat_notifications: "Slack & Teams notifications",
+    outbound_webhooks: "Outbound webhooks",
+    background_checks: "Background checks",
+    docusign: "DocuSign offer letters",
+    sso: "SSO",
 };
 
-export const formatLimit = (value: number | null): string =>
-    value === null ? "Unlimited" : value.toLocaleString();
+/** Cheapest plan that includes a feature — for "available on Growth" copy. */
+export const min_plan_for_feature = (feature: PlanFeatureKey): PlanKey => {
+    for (const key of PLAN_ORDER) {
+        if (PLANS[key].features[feature]) return key;
+    }
+    return "scale";
+};
+
+// ── Plugin → plan feature mapping ────────────────────────────────────────────
+// Plugins absent from this map are available on every plan (email,
+// scheduling, video, SMS/WhatsApp messaging). A plugin in the map can only
+// be enabled — and only fires at worker dispatch time — when the org's
+// effective plan includes the feature.
+export const PLUGIN_PLAN_FEATURE: Record<string, PlanFeatureKey> = {
+    indeed: "syndication",
+    linkedin: "syndication",
+    "slack-notify": "chat_notifications",
+    "teams-notify": "chat_notifications",
+    checkr: "background_checks",
+    sterling: "background_checks",
+    docusign: "docusign",
+    google: "ai_scoring",
+    "openai-scoring": "ai_scoring",
+    "anthropic-screening": "ai_scoring",
+};
+
+/** True when `plan` may run `pluginId` (unmapped plugins: every plan). */
+export const plan_allows_plugin = (plan: PlanKey, pluginId: string): boolean => {
+    const feature = PLUGIN_PLAN_FEATURE[pluginId];
+    if (!feature) return true;
+    return PLANS[plan].features[feature];
+};
+
+/** Format a cents amount as a whole-dollar display price ("$99"). */
+export const format_price = (cents: number): string =>
+    `$${Math.round(cents / 100)}`;

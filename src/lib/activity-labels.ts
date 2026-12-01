@@ -27,6 +27,8 @@ export const ACTION_LABELS: Record<string, string> = {
     "plugin.credentials_updated": "Plugin credentials updated",
     "plugin.dispatch_failed": "Plugin dispatch failed",
     "automation.execution_failed": "Automation failed",
+    "billing.subscription_changed": "Billing updated",
+    "billing.ai_credits_exhausted": "AI credits exhausted",
     "twilio_sms_sent": "SMS sent",
     "twilio_sms_consent_recorded": "SMS consent recorded",
     "twilio_sms_consent_revoked": "SMS consent revoked",

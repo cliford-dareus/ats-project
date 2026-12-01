@@ -20,11 +20,13 @@ import {
     type ApiKeyScope,
 } from "@/lib/api-keys/scopes";
 import {
+    db_count_active_api_keys,
     db_create_org_api_key,
     db_list_org_api_keys,
     db_revoke_org_api_key,
     type OrgApiKeyRow,
 } from "@/server/queries/drizzle/api-key-queries";
+import { get_org_entitlements } from "@/server/billing/entitlements";
 
 const CreateApiKeySchema = z.object({
     name: z
@@ -97,6 +99,26 @@ export async function create_org_api_key_action(
 > {
     try {
         const { orgId, userId } = await requirePermission("plugin:manage");
+
+        // Plan limit: api_keys is a numeric limit, not a feature flag —
+        // 0 means API access is not included at all; otherwise the org
+        // may hold at most that many active (non-revoked, unexpired)
+        // keys. Revoking a key frees its slot.
+        const ent = await get_org_entitlements(orgId);
+        if (ent.limits.api_keys === 0) {
+            return {
+                ok: false,
+                error: "API access is available on the Growth plan. Upgrade in Settings → Billing.",
+            };
+        }
+        const activeCount = await db_count_active_api_keys(orgId);
+        if (activeCount >= ent.limits.api_keys) {
+            return {
+                ok: false,
+                error: `Your plan allows ${ent.limits.api_keys} API keys and you have ${activeCount} active. Revoke a key or upgrade in Settings → Billing.`,
+            };
+        }
+
         const parsed = CreateApiKeySchema.safeParse(unsafeInput);
         if (!parsed.success) {
             return {

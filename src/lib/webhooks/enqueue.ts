@@ -25,6 +25,10 @@ import {
     db_resolve_interview_payload,
     db_resolve_stage_changed_payload,
 } from "@/server/queries/drizzle/webhook-queries";
+import {
+    get_org_entitlements,
+    has_plan_feature,
+} from "@/server/billing/entitlements";
 import type { WebhookEventData, WebhookEventType } from "./events";
 
 export interface EnqueueWebhookEventArgs {
@@ -45,6 +49,20 @@ export async function enqueue_webhook_deliveries(
     const eventId = args.eventId ?? randomUUID();
     const occurredAt = args.occurredAt ?? new Date();
     try {
+        // Plan gate: outbound webhooks are a Scale feature. Every
+        // firing path (worker events, stage moves, interview
+        // schedule/cancel) converges on this function, so gating here
+        // stops deliveries on downgrade without touching callers.
+        // Already-enqueued delivery jobs still complete — in-flight
+        // work is not stranded.
+        const ent = await get_org_entitlements(args.orgId);
+        if (!has_plan_feature(ent, "outbound_webhooks")) {
+            console.log(
+                `[webhooks] Skipping ${args.event} deliveries for org ${args.orgId}: outbound webhooks not included in the ${ent.effective_plan} plan`,
+            );
+            return 0;
+        }
+
         const subscriptions = await db_get_active_webhook_subscriptions(
             args.orgId,
             args.event,
