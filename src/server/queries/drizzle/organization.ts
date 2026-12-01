@@ -16,8 +16,8 @@ import { trial_billing_values } from "@/server/billing/queries";
 
 export const create_organization = async (data: z.infer<typeof organizationSchema>) => {
     // Org row + billing trial row in ONE transaction: an org must never
-    // exist without its 14-day Growth trial (entitlements treat a
-    // missing billing row as Starter, which would silently rob a new
+    // exist without its 14-day Pro trial (entitlements treat a
+    // missing billing row as Free, which would silently rob a new
     // org of its trial). The trial insert is duplicate-safe.
     const result = await db.transaction(async (trx) => {
         const inserted = await trx.insert(organization).values({

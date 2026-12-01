@@ -64,12 +64,12 @@ export async function GET(
         return new NextResponse("Organization not found", { status: 404 });
     }
 
-    // Plan gate: job syndication is a Growth+ feature. An org without
+    // Plan gate: job syndication is a Starter+ feature. An org without
     // it gets the exact same 404 as an unknown subdomain — the feed
     // simply does not exist for them, and the response must not leak
     // that the org (or a paid feature) is there.
     const ent = await get_org_entitlements(org.clerk_id);
-    if (!has_plan_feature(ent, "syndication")) {
+    if (!has_plan_feature(ent, "job_syndication")) {
         return new NextResponse("Organization not found", { status: 404 });
     }
 

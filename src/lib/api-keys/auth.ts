@@ -125,10 +125,11 @@ export const authenticate_api_key = async (
 
     // ── 4. Plan gate — the org comes from the key row, entitlements
     //        from the org's effective plan. A plan without API access
-    //        (api_keys limit 0) rejects every key; otherwise the rank
-    //        rule applies: keys ranked (by creation) at or beyond the
-    //        limit are rejected, so on downgrade the oldest keys keep
-    //        working. Revoked/expired keys consume no slots. ──────────
+    //        (api_keys limit 0) rejects every key; an unlimited plan
+    //        (null) admits all; otherwise the rank rule applies: keys
+    //        ranked (by creation) at or beyond the limit are rejected,
+    //        so on downgrade the oldest keys keep working.
+    //        Revoked/expired keys consume no slots. ──────────────────
     const ent = await get_org_entitlements(row.organization);
     if (ent.limits.api_keys === 0) {
         console.warn("[api-keys] API access not in plan", {
@@ -148,7 +149,7 @@ export const authenticate_api_key = async (
         row.created_at,
         row.id,
     );
-    if (rank >= ent.limits.api_keys) {
+    if (ent.limits.api_keys !== null && rank >= ent.limits.api_keys) {
         console.warn("[api-keys] API key beyond plan limit", {
             keyId: row.id,
             keyPrefix: row.key_prefix,

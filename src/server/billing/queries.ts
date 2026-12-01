@@ -35,7 +35,7 @@ export const get_org_billing_row = async (
     return row ?? null;
 };
 
-/** Values for a fresh no-card trial row (Growth, 14 days). */
+/** Values for a fresh no-card trial row (Pro, 14 days). */
 export const trial_billing_values = (orgId: string) => ({
     organization: orgId,
     plan: TRIAL_PLAN,
@@ -139,10 +139,10 @@ export const upsert_org_billing_from_subscription = async (
     const mappedPlan = plan_from_stripe_price_id(priceId);
     if (!mappedPlan) {
         console.error(
-            `[billing] Unknown Stripe price id ${priceId ?? "(none)"} on subscription ${subscription.id} (org ${orgId}) — keeping plan ${previous?.plan ?? "starter"}. Check STRIPE_PRICE_* env vars.`,
+            `[billing] Unknown Stripe price id ${priceId ?? "(none)"} on subscription ${subscription.id} (org ${orgId}) — keeping plan ${previous?.plan ?? "free"}. Check STRIPE_PRICE_* env vars.`,
         );
     }
-    const plan: PlanKey = mappedPlan ?? previous?.plan ?? "starter";
+    const plan: PlanKey = mappedPlan ?? previous?.plan ?? "free";
 
     let status = map_stripe_status(subscription.status);
     if (opts?.payment_failed && status !== "canceled") {
@@ -237,9 +237,9 @@ const billing_change_summary = (
         case "past_due":
             return `Payment failed — ${PAST_DUE_GRACE_DAYS}-day grace period started (${planName} plan)`;
         case "canceled":
-            return "Subscription canceled — Starter limits apply";
+            return "Subscription canceled — Free limits apply";
         case "incomplete":
-            return "Subscription incomplete — Starter limits apply";
+            return "Subscription incomplete — Free limits apply";
     }
 };
 

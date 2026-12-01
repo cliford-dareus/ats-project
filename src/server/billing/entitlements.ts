@@ -1,21 +1,23 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // Plan entitlements — the one place "what may this org do?" is answered.
 //
-// Worker-safe (no "server-only", no Clerk): the BullMQ worker enforces
-// AI credits and plugin gates through this module, and server actions
-// call it right after their permission check with the session orgId.
+// Worker-safe (no "server-only", no top-level Clerk import): the BullMQ
+// worker enforces the AI allowance and plugin/automation gates through
+// this module, and server actions call it right after their permission
+// check with the session orgId. Member counting needs Clerk's Backend
+// API, so it dynamic-imports it — the worker never calls that path.
 //
-// Effective-plan rules (user-approved):
+// Effective-plan rules:
 //   • trialing, trial not over      → the trial plan (app trials store
-//                                      plan 'growth'; a Stripe trial on a
+//                                      plan 'pro'; a Stripe trial on a
 //                                      chosen plan yields that plan)
 //   • active                         → the stored plan
 //   • past_due, within 7-day grace   → the stored plan
 //   • past_due past grace / canceled
-//     / incomplete / trial expired   → Starter limits (data is never
+//     / incomplete / trial expired   → Free limits (data is never
 //                                      deleted; limits only block new
 //                                      usage, e.g. new job publishes)
-//   • no org_billing row             → Starter (defensive; logged —
+//   • no org_billing row             → Free (defensive; logged —
 //                                      every creation path writes a
 //                                      trial row, so this means a bug)
 //
@@ -25,10 +27,11 @@
 // ─────────────────────────────────────────────────────────────────────────────
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/drizzle/db";
-import { job_listings, org_usage } from "@/drizzle/schema";
+import { candidates, job_listings, org_usage, organization_member } from "@/drizzle/schema";
 import {
     PLANS,
     TRIAL_DAYS,
+    format_limit,
     min_plan_for_feature,
     plan_allows_plugin,
     PLAN_FEATURE_LABELS,
@@ -58,7 +61,7 @@ export interface OrgEntitlements {
     cancel_at_period_end: boolean;
     has_stripe_customer: boolean;
     has_stripe_subscription: boolean;
-    /** True when no org_billing row exists (defensive Starter fallback). */
+    /** True when no org_billing row exists (defensive Free fallback). */
     billing_row_missing: boolean;
     /** Start of the org's current monthly usage window. */
     usage_period_start: Date;
@@ -71,19 +74,19 @@ export const resolve_effective_plan = (
     row: OrgBillingRow | null,
     now: Date = new Date(),
 ): PlanKey => {
-    if (!row) return "starter";
+    if (!row) return "free";
     switch (row.status) {
         case "trialing":
-            return !row.trial_end || now < row.trial_end ? row.plan : "starter";
+            return !row.trial_end || now < row.trial_end ? row.plan : "free";
         case "active":
             return row.plan;
         case "past_due":
             return row.grace_until && now < row.grace_until
                 ? row.plan
-                : "starter";
+                : "free";
         case "canceled":
         case "incomplete":
-            return "starter";
+            return "free";
     }
 };
 
@@ -140,8 +143,8 @@ const period_anchor = (row: OrgBillingRow | null, now: Date): Date => {
             row.trial_end.getTime() - TRIAL_DAYS * 24 * 60 * 60 * 1000,
         );
     }
-    // Starter limits without a live subscription (trial expired,
-    // canceled, incomplete): calendar-month windows.
+    // Free limits without a live subscription (Free plan, trial
+    // expired, canceled, incomplete): calendar-month windows.
     return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 };
 
@@ -168,7 +171,7 @@ export const get_org_entitlements = async (
     const row = await get_org_billing_row(orgId);
     if (!row) {
         console.warn(
-            `[billing] No org_billing row for org ${orgId} — Starter limits apply. Every org creation path writes a trial row; this indicates a missed path.`,
+            `[billing] No org_billing row for org ${orgId} — Free limits apply. Every org creation path writes a trial row; this indicates a missed path.`,
         );
     }
 
@@ -177,7 +180,7 @@ export const get_org_entitlements = async (
 
     return {
         organization: orgId,
-        plan: row?.plan ?? "starter",
+        plan: row?.plan ?? "free",
         status: row?.status ?? "incomplete",
         effective_plan: effective,
         limits: PLANS[effective].limits,
@@ -204,9 +207,9 @@ export const has_plan_feature = (
 export const plugin_allowed = (ent: OrgEntitlements, pluginId: string): boolean =>
     plan_allows_plugin(ent.effective_plan, pluginId);
 
-// ── Active-job limit ─────────────────────────────────────────────────────────
+// ── Counted limits (jobs / candidates / members) ─────────────────────────────
 
-export interface ActiveJobLimitCheck {
+export interface LimitCheck {
     allowed: boolean;
     used: number;
     limit: number | null;
@@ -236,21 +239,104 @@ export const count_active_jobs = async (orgId: string): Promise<number> => {
 export const check_active_job_limit = async (
     orgId: string,
     ent?: OrgEntitlements,
-): Promise<ActiveJobLimitCheck> => {
+): Promise<LimitCheck> => {
     const entitlements = ent ?? (await get_org_entitlements(orgId));
     const limit = entitlements.limits.active_jobs;
     const used = await count_active_jobs(orgId);
     return { allowed: limit === null || used < limit, used, limit };
 };
 
-// ── Metered usage (AI credits) ───────────────────────────────────────────────
+/** Count non-trashed candidates in the org. */
+export const count_candidates = async (orgId: string): Promise<number> => {
+    const [row] = await db
+        .select({ count: sql<number>`count(*)` })
+        .from(candidates)
+        .where(
+            and(
+                eq(candidates.organization, orgId),
+                isNull(candidates.deleted_at),
+            ),
+        );
+    return Number(row?.count ?? 0);
+};
 
-export const AI_CREDITS_METRIC = "ai_credits";
+/**
+ * May a recruiter add one more candidate? Recruiter-side creation
+ * (quick-add, CSV import) is hard-blocked at the cap; public
+ * applications are soft-capped instead (always accepted — see
+ * docs/billing.md), so this check is only for recruiter seams.
+ */
+export const check_candidate_limit = async (
+    orgId: string,
+    ent?: OrgEntitlements,
+): Promise<LimitCheck> => {
+    const entitlements = ent ?? (await get_org_entitlements(orgId));
+    const limit = entitlements.limits.candidates;
+    const used = await count_candidates(orgId);
+    return { allowed: limit === null || used < limit, used, limit };
+};
+
+/**
+ * Count org members the way the settings members UI does: Clerk
+ * memberships + pending invitations (a pending invite already holds
+ * a seat). Server-side that is the Clerk Backend API. If Clerk is
+ * unreachable, fall back to the local membership mirror (pending
+ * invitations are not mirrored, so the fallback can undercount —
+ * but the invite call itself would fail against Clerk anyway).
+ */
+export const count_members = async (orgId: string): Promise<number> => {
+    try {
+        const { clerkClient } = await import("@clerk/nextjs/server");
+        const client = await clerkClient();
+        const [memberships, invitations] = await Promise.all([
+            client.organizations.getOrganizationMembershipList({
+                organizationId: orgId,
+                limit: 1,
+            }),
+            client.organizations.getOrganizationInvitationList({
+                organizationId: orgId,
+                status: ["pending"],
+                limit: 1,
+            }),
+        ]);
+        return memberships.totalCount + invitations.totalCount;
+    } catch (err) {
+        console.error(
+            `[billing] Clerk member count failed for org ${orgId}, falling back to local membership mirror:`,
+            err,
+        );
+        const [row] = await db
+            .select({ count: sql<number>`count(*)` })
+            .from(organization_member)
+            .where(eq(organization_member.organization_id, orgId));
+        return Number(row?.count ?? 0);
+    }
+};
+
+/**
+ * May the org invite one more member? Counts memberships + pending
+ * invitations. On downgrade nobody is removed — invites stay blocked
+ * until the org is under its cap.
+ */
+export const check_member_limit = async (
+    orgId: string,
+    ent?: OrgEntitlements,
+): Promise<LimitCheck> => {
+    const entitlements = ent ?? (await get_org_entitlements(orgId));
+    const limit = entitlements.limits.members;
+    const used = await count_members(orgId);
+    return { allowed: limit === null || used < limit, used, limit };
+};
+
+// ── Metered usage (AI scores) ────────────────────────────────────────────────
+
+export const AI_SCORES_METRIC = "ai_scores";
 
 export interface UsageSnapshot {
     metric: string;
     used: number;
-    limit: number;
+    /** null = unlimited (usage still counted for visibility). */
+    limit: number | null;
     period_start: Date;
     period_end: Date;
 }
@@ -276,28 +362,32 @@ export const get_usage = async (
     return {
         metric,
         used: row?.count ?? 0,
-        limit: entitlements.limits.ai_credits_monthly,
+        limit: entitlements.limits.ai_scores_monthly,
         period_start: entitlements.usage_period_start,
         period_end: entitlements.usage_period_end,
     };
 };
 
 /**
- * Consume one AI credit for a platform-key AI operation. Returns false
- * when the period's credits are exhausted — the caller skips the AI
- * call (applications are still accepted; only the AI step is skipped).
+ * Consume one unit of the org's monthly AI allowance. One unit covers
+ * one AI operation: an application scored (dual-scorer Google+OpenAI
+ * still counts once), one platform resume parse/summarize, or one
+ * Claude screening-question generation. Returns false when the
+ * period's allowance is exhausted — the caller skips the AI call
+ * (applications are still accepted; only the AI step is skipped).
+ * Unlimited plans always succeed; usage is still counted.
  *
  * Atomic: the counter row is locked (SELECT ... FOR UPDATE) inside a
  * transaction, so concurrent consumers can never overspend the limit.
  * A failed AI call after a successful consume does not refund the
- * credit (the platform key was still spent on the attempt's request).
+ * unit (the provider key was still spent on the attempt's request).
  */
-export const consume_ai_credit = async (
+export const consume_ai_score = async (
     orgId: string,
     ent?: OrgEntitlements,
 ): Promise<boolean> => {
     const entitlements = ent ?? (await get_org_entitlements(orgId));
-    const limit = entitlements.limits.ai_credits_monthly;
+    const limit = entitlements.limits.ai_scores_monthly;
     const periodStart = entitlements.usage_period_start;
 
     return db.transaction(async (trx) => {
@@ -305,7 +395,7 @@ export const consume_ai_credit = async (
             .insert(org_usage)
             .values({
                 organization: orgId,
-                metric: AI_CREDITS_METRIC,
+                metric: AI_SCORES_METRIC,
                 period_start: periodStart,
                 count: 0,
             })
@@ -317,13 +407,14 @@ export const consume_ai_credit = async (
             .where(
                 and(
                     eq(org_usage.organization, orgId),
-                    eq(org_usage.metric, AI_CREDITS_METRIC),
+                    eq(org_usage.metric, AI_SCORES_METRIC),
                     eq(org_usage.period_start, periodStart),
                 ),
             )
             .for("update");
 
-        if (!row || row.count >= limit) return false;
+        if (!row) return false;
+        if (limit !== null && row.count >= limit) return false;
 
         await trx
             .update(org_usage)
@@ -335,11 +426,17 @@ export const consume_ai_credit = async (
 
 // ── Honest, actionable limit messages (shared by every seam) ────────────────
 
-export const active_job_limit_message = (check: ActiveJobLimitCheck): string =>
-    `Your plan allows ${check.limit} active jobs and you have ${check.used} open. Close or archive a job, or upgrade in Settings → Billing.`;
+export const active_job_limit_message = (check: LimitCheck): string =>
+    `Your plan allows ${format_limit(check.limit)} active jobs and you have ${check.used} open. Close or archive a job, or upgrade in Settings → Billing.`;
+
+export const candidate_limit_message = (check: LimitCheck): string =>
+    `Your plan allows ${format_limit(check.limit)} candidates and you have ${check.used}. Move candidates to Trash to free space, or upgrade in Settings → Billing.`;
+
+export const member_limit_message = (check: LimitCheck): string =>
+    `Your plan allows ${format_limit(check.limit)} team members (including pending invitations) and you have ${check.used}. Revoke a pending invitation or remove a member, or upgrade in Settings → Billing.`;
 
 export const feature_upgrade_message = (feature: PlanFeatureKey): string =>
     `${PLAN_FEATURE_LABELS[feature]} is available on the ${PLANS[min_plan_for_feature(feature)].name} plan. Upgrade in Settings → Billing.`;
 
-export const ai_credits_exhausted_message = (usage: UsageSnapshot): string =>
-    `Your plan's AI credits for this period are used up (${usage.used}/${usage.limit}). They reset on ${usage.period_end.toISOString().slice(0, 10)}, or upgrade in Settings → Billing.`;
+export const ai_scores_exhausted_message = (usage: UsageSnapshot): string =>
+    `Your plan's AI scores for this period are used up (${usage.used}/${format_limit(usage.limit)}). They reset on ${usage.period_end.toISOString().slice(0, 10)}, or upgrade in Settings → Billing.`;

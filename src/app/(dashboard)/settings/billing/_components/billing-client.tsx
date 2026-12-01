@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// Billing — management UI (feat: Stripe Billing + plan limits).
+// Billing — management UI (Stripe Billing + plan limits).
 //
 // Everything rendered here comes from the billing overview (server action)
 // plus the shared plan config in @/lib/billing/plans — the same source the
@@ -7,10 +7,12 @@
 // limits, or features.
 //
 // Checkout flow: orgs without a Stripe subscription start a Checkout
-// session per plan card; orgs with one are sent to the Stripe billing
-// portal for plan changes (proration, payment methods, invoices), which is
-// also where "Manage billing" goes. Both actions return a URL we redirect
-// to; failures surface inline, never as a dead button.
+// session per purchasable plan card (Starter/Pro); orgs with one are sent
+// to the Stripe billing portal for plan changes (proration, payment
+// methods, invoices), which is also where "Manage billing" goes. Free
+// needs no checkout and Enterprise is provisioned manually. Both actions
+// return a URL we redirect to; failures surface inline, never as a dead
+// button.
 // ─────────────────────────────────────────────────────────────────────────────
 "use client";
 
@@ -30,6 +32,7 @@ import {
 import {
     PLANS,
     PLAN_ORDER,
+    PURCHASABLE_PLANS,
     format_price,
     type BillingInterval,
     type PlanKey,
@@ -58,7 +61,7 @@ const statusCopy = (overview: BillingOverview): string => {
             if (!overview.trial_end) return "Trial active.";
             const msLeft = new Date(overview.trial_end).getTime() - Date.now();
             if (Number.isNaN(msLeft) || msLeft <= 0) {
-                return "Trial ended — Starter limits apply";
+                return "Trial ended — Free limits apply";
             }
             const daysLeft = Math.ceil(msLeft / 86_400_000);
             return `Trial — ${daysLeft} ${daysLeft === 1 ? "day" : "days"} left (ends ${formatDate(overview.trial_end)})`;
@@ -66,8 +69,8 @@ const statusCopy = (overview: BillingOverview): string => {
         case "active": {
             if (overview.cancel_at_period_end) {
                 return overview.current_period_end
-                    ? `Cancels on ${formatDate(overview.current_period_end)} — Starter limits apply after`
-                    : "Cancels at the end of the current period — Starter limits apply after";
+                    ? `Cancels on ${formatDate(overview.current_period_end)} — Free limits apply after`
+                    : "Cancels at the end of the current period — Free limits apply after";
             }
             return overview.current_period_end
                 ? `Renews ${formatDate(overview.current_period_end)}`
@@ -77,7 +80,7 @@ const statusCopy = (overview: BillingOverview): string => {
             return "Payment past due.";
         case "canceled":
         case "incomplete":
-            return "No active subscription — Starter limits apply.";
+            return "No active subscription — Free limits apply.";
     }
 };
 
@@ -113,20 +116,35 @@ const UsageMeter = ({
     used: number;
     limit: number | null;
     detail: string;
-}) => (
-    <div className="space-y-1.5">
-        <div className="flex items-center justify-between gap-2 text-sm">
-            <span className="font-medium">{label}</span>
-            <span className="text-muted-foreground">
-                {limit === null ? `${used} · Unlimited` : `${used} / ${limit}`}
-            </span>
+}) => {
+    const overLimit = limit !== null && used > limit;
+    return (
+        <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-sm">
+                <span className="font-medium">{label}</span>
+                <span
+                    className={
+                        overLimit
+                            ? "text-destructive font-medium"
+                            : "text-muted-foreground"
+                    }
+                >
+                    {limit === null
+                        ? `${used.toLocaleString()} · Unlimited`
+                        : `${used.toLocaleString()} / ${limit.toLocaleString()}`}
+                    {overLimit && " · Over limit"}
+                </span>
+            </div>
+            {limit !== null && limit > 0 && (
+                <Progress
+                    value={usagePercent(used, limit)}
+                    className={overLimit ? "[&>div]:bg-destructive" : undefined}
+                />
+            )}
+            <p className="text-xs text-muted-foreground">{detail}</p>
         </div>
-        {limit !== null && limit > 0 && (
-            <Progress value={usagePercent(used, limit)} />
-        )}
-        <p className="text-xs text-muted-foreground">{detail}</p>
-    </div>
-);
+    );
+};
 
 const BillingClient = ({
     overview,
@@ -158,8 +176,10 @@ const BillingClient = ({
     };
 
     const handlePlanAction = async (plan: PlanKey) => {
+        // Free needs no checkout; Enterprise is provisioned manually.
         // Existing subscribers change plans in the portal, where Stripe
         // handles proration; everyone else starts a fresh Checkout.
+        if (!PURCHASABLE_PLANS.includes(plan)) return;
         if (overview.has_stripe_subscription) {
             await goToPortal(plan);
             return;
@@ -175,14 +195,18 @@ const BillingClient = ({
         window.location.href = result.url;
     };
 
+    const trialActive =
+        overview.status === "trialing" &&
+        !overview.has_stripe_subscription &&
+        overview.trial_end !== null &&
+        new Date(overview.trial_end).getTime() > Date.now();
+
     return (
         <div className="space-y-6">
             <div>
                 <h1 className="text-xl font-semibold">Billing</h1>
                 <p className="text-muted-foreground text-sm mt-1">
                     Your plan, usage against its limits, and plan changes.
-                    Every plan includes unlimited team members — no per-seat
-                    pricing.
                 </p>
             </div>
 
@@ -218,7 +242,7 @@ const BillingClient = ({
                     className="rounded-md border border-destructive bg-destructive/10 p-3 text-sm"
                 >
                     {overview.grace_until
-                        ? `Payment failed — full features until ${formatDate(overview.grace_until)}, then Starter limits apply. Update your payment method.`
+                        ? `Payment failed — full features until ${formatDate(overview.grace_until)}, then Free limits apply. Update your payment method.`
                         : "Payment failed — update your payment method to keep full features."}
                 </div>
             )}
@@ -281,10 +305,34 @@ const BillingClient = ({
                         }
                     />
                     <UsageMeter
-                        label="AI credits"
-                        used={overview.usage.ai_credits.used}
-                        limit={overview.usage.ai_credits.limit}
-                        detail={`Resets ${formatDate(overview.usage.ai_credits.period_end)}`}
+                        label="Candidates"
+                        used={overview.usage.candidates.used}
+                        limit={overview.usage.candidates.limit}
+                        detail={
+                            overview.usage.candidates.limit !== null &&
+                            overview.usage.candidates.used >
+                                overview.usage.candidates.limit
+                                ? "Over your plan limit — new applications still arrive, but recruiter-added candidates are paused until you're under it or upgrade."
+                                : "Non-trashed candidates. Public applications are never blocked."
+                        }
+                    />
+                    <UsageMeter
+                        label="Team members"
+                        used={overview.usage.members.used}
+                        limit={overview.usage.members.limit}
+                        detail={
+                            overview.usage.members.limit !== null &&
+                            overview.usage.members.used >
+                                overview.usage.members.limit
+                                ? "Over your plan limit — nobody is removed, but new invitations are paused until you're under it or upgrade."
+                                : "Members plus pending invitations."
+                        }
+                    />
+                    <UsageMeter
+                        label="AI scores"
+                        used={overview.usage.ai_scores.used}
+                        limit={overview.usage.ai_scores.limit}
+                        detail={`AI scoring, resume parsing, and screening questions. Resets ${formatDate(overview.usage.ai_scores.period_end)}`}
                     />
                     <UsageMeter
                         label="API keys"
@@ -292,7 +340,7 @@ const BillingClient = ({
                         limit={overview.usage.api_keys.limit}
                         detail={
                             overview.usage.api_keys.limit === 0
-                                ? "Not included in Starter"
+                                ? "Not included on Free"
                                 : "Non-revoked inbound API keys."
                         }
                     />
@@ -327,19 +375,16 @@ const BillingClient = ({
                     </div>
                 </div>
 
-                <div className="grid gap-4 md:grid-cols-3">
+                <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
                     {PLAN_ORDER.map((planKey) => {
                         const plan = PLANS[planKey];
+                        const isFree = planKey === "free";
+                        const isEnterprise = planKey === "enterprise";
                         // "Current plan" only disables the card when the
                         // org is actually settled on it: a subscriber on
                         // that plan, or a non-trialing org already on
                         // those limits. A trialing org must still be
                         // able to subscribe to its trial plan to keep it.
-                        const trialActive =
-                            overview.status === "trialing" &&
-                            !overview.has_stripe_subscription &&
-                            overview.trial_end !== null &&
-                            new Date(overview.trial_end).getTime() > Date.now();
                         const isCurrent = overview.has_stripe_subscription
                             ? planKey === overview.plan
                             : planKey === overview.effective_plan && !trialActive;
@@ -349,14 +394,18 @@ const BillingClient = ({
                             ? "Current plan"
                             : pending === planKey
                               ? "Redirecting…"
-                              : overview.has_stripe_subscription
-                                ? `Switch to ${plan.name}`
-                                : isTrialPlan
-                                  ? `Subscribe to ${plan.name}`
-                                  : PLAN_ORDER.indexOf(planKey) <
-                                      PLAN_ORDER.indexOf(overview.effective_plan)
-                                    ? `Choose ${plan.name}`
-                                    : `Upgrade to ${plan.name}`;
+                              : isFree
+                                ? trialActive
+                                  ? "Starts when your trial ends"
+                                  : "Switch to Free"
+                                : overview.has_stripe_subscription
+                                  ? `Switch to ${plan.name}`
+                                  : isTrialPlan
+                                    ? `Subscribe to ${plan.name}`
+                                    : PLAN_ORDER.indexOf(planKey) <
+                                        PLAN_ORDER.indexOf(overview.effective_plan)
+                                      ? `Choose ${plan.name}`
+                                      : `Upgrade to ${plan.name}`;
                         return (
                             <Card
                                 key={planKey}
@@ -387,21 +436,36 @@ const BillingClient = ({
                                 </CardHeader>
                                 <CardContent className="space-y-4">
                                     <div>
-                                        <div className="flex items-baseline gap-1">
-                                            <span className="text-3xl font-bold">
-                                                {format_price(
-                                                    plan.price_cents[interval],
-                                                )}
-                                            </span>
-                                            <span className="text-sm text-muted-foreground">
-                                                / month
-                                            </span>
-                                        </div>
-                                        <p className="text-xs text-muted-foreground">
-                                            {interval === "annual"
-                                                ? "billed annually"
-                                                : "billed monthly"}
-                                        </p>
+                                        {plan.price_cents === null ? (
+                                            <>
+                                                <span className="text-3xl font-bold">
+                                                    Custom
+                                                </span>
+                                                <p className="text-xs text-muted-foreground">
+                                                    tailored to your organization
+                                                </p>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <div className="flex items-baseline gap-1">
+                                                    <span className="text-3xl font-bold">
+                                                        {format_price(
+                                                            plan.price_cents[interval],
+                                                        )}
+                                                    </span>
+                                                    <span className="text-sm text-muted-foreground">
+                                                        / month
+                                                    </span>
+                                                </div>
+                                                <p className="text-xs text-muted-foreground">
+                                                    {isFree
+                                                        ? "free forever"
+                                                        : interval === "annual"
+                                                          ? "billed annually"
+                                                          : "billed monthly"}
+                                                </p>
+                                            </>
+                                        )}
                                     </div>
                                     <ul className="space-y-2 text-sm">
                                         {plan.display_features.map(
@@ -418,20 +482,45 @@ const BillingClient = ({
                                     </ul>
                                 </CardContent>
                                 <CardFooter>
-                                    <Button
-                                        className="w-full"
-                                        variant={
-                                            plan.highlighted
-                                                ? "default"
-                                                : "outline"
-                                        }
-                                        disabled={isCurrent || billingDisabled}
-                                        onClick={() =>
-                                            handlePlanAction(planKey)
-                                        }
-                                    >
-                                        {buttonLabel}
-                                    </Button>
+                                    {isEnterprise ? (
+                                        <div className="w-full text-center text-sm font-medium py-2">
+                                            {isCurrent
+                                                ? "Current plan"
+                                                : "Contact sales"}
+                                        </div>
+                                    ) : isFree ? (
+                                        <Button
+                                            className="w-full"
+                                            variant="outline"
+                                            disabled={
+                                                isCurrent ||
+                                                trialActive ||
+                                                billingDisabled
+                                            }
+                                            onClick={() =>
+                                                overview.has_stripe_subscription
+                                                    ? goToPortal(planKey)
+                                                    : undefined
+                                            }
+                                        >
+                                            {buttonLabel}
+                                        </Button>
+                                    ) : (
+                                        <Button
+                                            className="w-full"
+                                            variant={
+                                                plan.highlighted
+                                                    ? "default"
+                                                    : "outline"
+                                            }
+                                            disabled={isCurrent || billingDisabled}
+                                            onClick={() =>
+                                                handlePlanAction(planKey)
+                                            }
+                                        >
+                                            {buttonLabel}
+                                        </Button>
+                                    )}
                                 </CardFooter>
                             </Card>
                         );

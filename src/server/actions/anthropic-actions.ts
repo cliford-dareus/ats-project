@@ -15,9 +15,10 @@ import { db_get_org_plugin_state } from "@/server/queries/drizzle/plugin-queries
 import { getAuthOrThrow, requirePermission } from "@/server/permissions";
 import { record_activity } from "@/server/activity/record-activity";
 import {
-    feature_upgrade_message,
-    get_org_entitlements,
-    has_plan_feature,
+    AI_SCORES_METRIC,
+    ai_scores_exhausted_message,
+    consume_ai_score,
+    get_usage,
 } from "@/server/billing/entitlements";
 import { and, desc, eq, sql } from "drizzle-orm";
 import type { InterviewPrepDTO } from "@/types";
@@ -45,14 +46,6 @@ export async function generate_interview_prep_action(
     applicationId: number,
 ): Promise<{ success: boolean; prep?: InterviewPrepDTO; message: string }> {
     const { orgId } = await requirePermission("candidate:evaluate");
-
-    // Plan gate: Claude screening is part of AI scoring (Growth+). The
-    // call runs on the org's own Anthropic key, so no AI credit is
-    // consumed — this is a tier gate only.
-    const ent = await get_org_entitlements(orgId);
-    if (!has_plan_feature(ent, "ai_scoring")) {
-        return { success: false, message: feature_upgrade_message("ai_scoring") };
-    }
 
     const [application] = await get_application_by_id(applicationId, orgId);
     if (!application) {
@@ -106,6 +99,22 @@ export async function generate_interview_prep_action(
     }
 
     const stageName = application.current_stage ?? null;
+
+    // Plan metering: screening-question generation draws one unit from
+    // the monthly AI allowance (available on every tier, metered — not
+    // tier-gated). Consumed only after every validation above passed,
+    // so a missing plugin or job never burns allowance.
+    if (!(await consume_ai_score(orgId))) {
+        const usage = await get_usage(orgId, AI_SCORES_METRIC);
+        await record_activity({
+            action: "billing.ai_scores_exhausted",
+            entity_type: "application",
+            entity_id: applicationId,
+            summary: "Claude screening skipped — monthly AI scores exhausted",
+        });
+        return { success: false, message: ai_scores_exhausted_message(usage) };
+    }
+
     const result = await generate_interview_prep(apiKey, {
         jobName: job.name,
         jobDescription: job.description,

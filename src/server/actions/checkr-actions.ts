@@ -285,7 +285,7 @@ export async function initiate_checkr_check_action(
     const { orgId, userId } = await getAuthOrThrow();
     await requirePermission("application:edit");
 
-    // Plan gate: background checks are a Scale feature. Only
+    // Plan gate: background checks are a Pro feature. Only
     // INITIATION is gated — refresh/cancel/read stay allowed so an
     // in-flight check is never stranded by a downgrade.
     const ent = await get_org_entitlements(orgId);

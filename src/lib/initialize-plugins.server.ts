@@ -26,9 +26,11 @@ const resolveActorName = async (context: ATSContext): Promise<string | undefined
 //
 // Plan gate (billing): providers are only created for plugins the org's
 // EFFECTIVE plan allows (plan_allows_plugin). A downgrade therefore stops
-// gated integrations (AI scoring, Slack/Teams, syndication boards, ...)
-// firing at dispatch time even though their stored settings still say
-// active — the toggle gate blocks re-enabling, this filter blocks firing.
+// gated integrations (Slack/Teams, syndication boards, background
+// checks, ...) firing at dispatch time even though their stored settings
+// still say active — the toggle gate blocks re-enabling, this filter
+// blocks firing. AI plugins are deliberately NOT plan-gated here: AI
+// work is metered by the monthly AI allowance at the call sites.
 // The client-side registry is deliberately NOT filtered: the settings UI
 // still shows installed plugins, and enforcement lives here + at the
 // enable seams. With no scoring provider registered, the worker's score

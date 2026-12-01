@@ -11,6 +11,11 @@ import { getCalendlyCurrentUser } from "@/server/calendly";
 import { getZoomCurrentUser } from "@/server/zoom";
 import {Resend} from "resend";
 import {assertJobBelongsToOrg, AuthzError, getAuthOrThrow, hasPermission, requirePermission} from "@/server/permissions";
+import {
+    feature_upgrade_message,
+    get_org_entitlements,
+    has_plan_feature,
+} from "@/server/billing/entitlements";
 
 export async function getJobAutomationRules(jobId: number): Promise<AutomationRule[]> {
     const {orgId} = await getAuthOrThrow();
@@ -570,6 +575,19 @@ export async function saveJobAutomationRule(jobId: number, rule: AutomationRule)
     }
     if (parsed.data.job_id !== jobId) {
         throw new Error("Automation rule job does not match the requested job");
+    }
+
+    // Plan gate: automation rules are a Starter+ feature. Free orgs
+    // cannot create rules or save one enabled; disabling (or editing
+    // an already-disabled rule) stays allowed so a downgraded org can
+    // always turn rules off. The worker independently skips rule
+    // execution for orgs without the feature.
+    const ent = await get_org_entitlements(orgId);
+    if (!has_plan_feature(ent, "automation_rules")) {
+        const isNew = parsed.data.id.startsWith("rule_");
+        if (isNew || parsed.data.enabled) {
+            throw new Error(feature_upgrade_message("automation_rules"));
+        }
     }
 
     return db_save_job_automation_rule(jobId, {

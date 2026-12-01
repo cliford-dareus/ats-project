@@ -157,7 +157,7 @@ export async function create_webhook_subscription_action(
     try {
         const { orgId, userId } = await requirePermission("plugin:manage");
 
-        // Plan gate: outbound webhooks are a Scale feature. Listing and
+        // Plan gate: outbound webhooks are a Pro feature. Listing and
         // deleting existing subscriptions stay allowed so a downgraded
         // org can still see and clean up its subscriptions.
         const ent = await get_org_entitlements(orgId);

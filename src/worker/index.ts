@@ -17,6 +17,12 @@ import {send_interview_reminders} from "@/server/interviews/reminder-service";
 import { build_worker_webhook_data } from "@/lib/webhooks/events";
 import { enqueue_webhook_deliveries } from "@/lib/webhooks/enqueue";
 import { deliver_webhook_attempt } from "@/lib/webhooks/deliver";
+import {
+    consume_ai_score,
+    get_org_entitlements,
+    has_plan_feature,
+    type OrgEntitlements,
+} from "@/server/billing/entitlements";
 
 interface ScorePayload {
     score: number;
@@ -104,6 +110,14 @@ async function handleDelayedAutomationJob(job: Job<QueueJobData>) {
     const { rule, event, context } = (job.data as DelayedAutomationJobData).delayedAutomation;
     const org_id = context.organization_id;
     console.log(`[Worker] Running delayed automation (rule "${rule.name}" ${rule.id}) for org ${org_id}`);
+
+    // Plan gate: automation rules are Starter+. A rule scheduled while
+    // the org had the feature must not fire after a downgrade to Free.
+    const entitlements = await get_org_entitlements(org_id);
+    if (!has_plan_feature(entitlements, "automation_rules")) {
+        console.log(`[Worker] Skipping delayed automation (rule "${rule.name}") for org ${org_id}: automation rules not included in the ${entitlements.effective_plan} plan`);
+        return { delayed: true, ruleId: rule.id, ruleName: rule.name, skipped: "plan" };
+    }
 
     let registry: ATSPluginRegistry;
     try {
@@ -249,6 +263,32 @@ const worker = new Worker<QueueJobData>(
             automationEngine.loadJobRules(Number(job_id), rules);
         }
 
+        // ── 2b. Plan entitlements + AI-score metering ─────────────────────────
+        // Scoring is metered on every tier (1 unit per application
+        // scored; dual-scorer still 1). When a scorer integration
+        // would fire for this event, consume one unit BEFORE dispatch;
+        // an exhausted allowance disables the scorers for this dispatch
+        // only — the application is still accepted and every other
+        // integration/automation still runs.
+        const entitlements: OrgEntitlements = await get_org_entitlements(org_id);
+        if (event.type === "candidate_applied" || event.type === "resume_uploaded") {
+            const scorerWouldFire =
+                (registry.getIntegration("google", "resume-score") &&
+                    registry.isIntegrationEnabled("resume-score")) ||
+                (registry.getIntegration("openai-scoring", "resume-score-openai") &&
+                    registry.isIntegrationEnabled("resume-score-openai"));
+            if (scorerWouldFire && !(await consume_ai_score(org_id, entitlements))) {
+                registry.disableIntegrations(["resume-score", "resume-score-openai"]);
+                console.log(`[Worker] AI scoring skipped for org ${org_id} (job ${job.id}): monthly AI scores exhausted`);
+                persistPromises.push(persistWorkerActivity(
+                    org_id,
+                    "billing.ai_scores_exhausted",
+                    eventApplicationId(event, context),
+                    "AI scoring skipped — monthly AI scores exhausted",
+                ));
+            }
+        }
+
         // ── 3. Dispatch plugins ─────────────────────────────────────────────────
         await job.updateProgress(40);
         let pluginResults: Awaited<ReturnType<typeof registry.dispatch>> = [];
@@ -312,11 +352,17 @@ const worker = new Worker<QueueJobData>(
         // The worker has no Clerk session, so rules run through the internal
         // executor (org-verified queue context + this job's registry), never
         // through the authenticated server action.
+        // Plan gate: automation rules are Starter+ — on Free, existing
+        // rules stop firing (they are kept, just never executed).
         await job.updateProgress(70);
+        const executionFailures: ExecutionFailure[] = [];
+        if (!has_plan_feature(entitlements, "automation_rules")) {
+            console.log(`[Worker] Skipping automation rules for org ${org_id} (job ${job.id}): automation rules not included in the ${entitlements.effective_plan} plan`);
+        } else {
         // B8: per-job execution listeners (log + persist failures via the
         // worker-safe helper). Detached in the finally — the engine is a
         // process-wide singleton.
-        const { failures: executionFailures, detach } = attachExecutionListeners(org_id, (failure) => {
+        const { failures, detach } = attachExecutionListeners(org_id, (failure) => {
             persistPromises.push(persistWorkerActivity(
                 org_id,
                 "automation.execution_failed",
@@ -347,6 +393,8 @@ const worker = new Worker<QueueJobData>(
             console.error("[Worker] Automation engine failed:", err);
         } finally {
             detach();
+        }
+        executionFailures.push(...failures);
         }
 
         // Persisted failure entries must land before the job completes.

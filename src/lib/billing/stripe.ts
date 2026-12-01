@@ -38,12 +38,14 @@ export const get_stripe = (): Stripe => {
     return client;
 };
 
-/** Stripe price id for a plan + interval, from env. Null when unset. */
+/** Stripe price id for a plan + interval, from env. Null when the plan has no Stripe price (Free/Enterprise) or the env var is unset. */
 export const stripe_price_id = (
     plan: PlanKey,
     interval: BillingInterval,
 ): string | null => {
-    const value = process.env[PLANS[plan].stripe_price_env[interval]];
+    const envName = PLANS[plan].stripe_price_env?.[interval];
+    if (!envName) return null;
+    const value = process.env[envName];
     return value && value.trim() !== "" ? value : null;
 };
 

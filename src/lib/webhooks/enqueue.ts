@@ -49,7 +49,7 @@ export async function enqueue_webhook_deliveries(
     const eventId = args.eventId ?? randomUUID();
     const occurredAt = args.occurredAt ?? new Date();
     try {
-        // Plan gate: outbound webhooks are a Scale feature. Every
+        // Plan gate: outbound webhooks are a Pro feature. Every
         // firing path (worker events, stage moves, interview
         // schedule/cancel) converges on this function, so gating here
         // stops deliveries on downgrade without touching callers.

@@ -146,7 +146,7 @@ const CareerPage = async ({ params }: { params: Promise<{ domain: string }> }) =
     }
 
     // Plan gate: Google for Jobs structured data is part of job
-    // syndication (Growth+). The tenant projection above carries no
+    // syndication (Starter+). The tenant projection above carries no
     // clerk_id, so resolve the org id from this page's own subdomain
     // (the same resolution the jobs.xml feed uses) and check the
     // org's entitlements. Without the feature the page renders
@@ -157,7 +157,7 @@ const CareerPage = async ({ params }: { params: Promise<{ domain: string }> }) =
         .where(eq(organization.subdomain, domain))
         .limit(1);
     const syndicationEnabled = orgRow
-        ? has_plan_feature(await get_org_entitlements(orgRow.clerk_id), "syndication")
+        ? has_plan_feature(await get_org_entitlements(orgRow.clerk_id), "job_syndication")
         : false;
 
     // Branding comes from the org resolved from this page's own subdomain.

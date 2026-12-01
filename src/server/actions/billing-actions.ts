@@ -23,6 +23,7 @@ import { db } from "@/drizzle/db";
 import { org_billing, organization } from "@/drizzle/schema";
 import {
     PLANS,
+    PURCHASABLE_PLANS,
     type BillingInterval,
     type PlanKey,
 } from "@/lib/billing/plans";
@@ -38,8 +39,10 @@ import {
     type BillingStatus,
 } from "@/server/billing/queries";
 import {
-    AI_CREDITS_METRIC,
+    AI_SCORES_METRIC,
     count_active_jobs,
+    count_candidates,
+    count_members,
     get_org_entitlements,
     get_usage,
 } from "@/server/billing/entitlements";
@@ -60,8 +63,10 @@ export type BillingOverview = {
     current_interval: BillingInterval | null;
     usage: {
         active_jobs: { used: number; limit: number | null };
-        ai_credits: { used: number; limit: number; period_end: string };
-        api_keys: { used: number; limit: number };
+        candidates: { used: number; limit: number | null };
+        members: { used: number; limit: number | null };
+        ai_scores: { used: number; limit: number | null; period_end: string };
+        api_keys: { used: number; limit: number | null };
     };
 };
 
@@ -69,7 +74,7 @@ type ActionResult<T> = { ok: true; data: T } | { ok: false; error: string };
 type UrlResult = { ok: true; url: string } | { ok: false; error: string };
 
 const CheckoutInputSchema = z.object({
-    plan: z.enum(["starter", "growth", "scale"]),
+    plan: z.enum(["starter", "pro"]),
     interval: z.enum(["monthly", "annual"]),
 });
 
@@ -100,15 +105,18 @@ export async function get_billing_overview_action(): Promise<
 > {
     try {
         const { orgId } = await requirePermission("billing:manage");
-        const [ent, row, activeJobs, apiKeysUsed] = await Promise.all([
-            get_org_entitlements(orgId),
-            get_org_billing_row(orgId),
-            count_active_jobs(orgId),
-            // Same "active key" definition as enforcement (non-revoked,
-            // unexpired) so the meter matches what the plan counts.
-            db_count_active_api_keys(orgId),
-        ]);
-        const aiCredits = await get_usage(orgId, AI_CREDITS_METRIC, ent);
+        const [ent, row, activeJobs, candidatesUsed, membersUsed, apiKeysUsed] =
+            await Promise.all([
+                get_org_entitlements(orgId),
+                get_org_billing_row(orgId),
+                count_active_jobs(orgId),
+                count_candidates(orgId),
+                count_members(orgId),
+                // Same "active key" definition as enforcement (non-revoked,
+                // unexpired) so the meter matches what the plan counts.
+                db_count_active_api_keys(orgId),
+            ]);
+        const aiScores = await get_usage(orgId, AI_SCORES_METRIC, ent);
 
         return {
             ok: true,
@@ -132,10 +140,18 @@ export async function get_billing_overview_action(): Promise<
                         used: activeJobs,
                         limit: ent.limits.active_jobs,
                     },
-                    ai_credits: {
-                        used: aiCredits.used,
-                        limit: aiCredits.limit,
-                        period_end: aiCredits.period_end.toISOString(),
+                    candidates: {
+                        used: candidatesUsed,
+                        limit: ent.limits.candidates,
+                    },
+                    members: {
+                        used: membersUsed,
+                        limit: ent.limits.members,
+                    },
+                    ai_scores: {
+                        used: aiScores.used,
+                        limit: aiScores.limit,
+                        period_end: aiScores.period_end.toISOString(),
                     },
                     api_keys: {
                         used: apiKeysUsed,
@@ -161,6 +177,21 @@ export async function create_checkout_session_action(
 ): Promise<UrlResult> {
     try {
         const { orgId } = await requirePermission("billing:manage");
+        // Free needs no checkout and Enterprise is provisioned manually —
+        // only Starter/Pro are purchasable. Guard explicitly so the
+        // caller gets an honest message instead of a schema error.
+        if (plan === "enterprise") {
+            return {
+                ok: false,
+                error: "Enterprise is provisioned manually — contact sales to set it up.",
+            };
+        }
+        if (!PURCHASABLE_PLANS.includes(plan)) {
+            return {
+                ok: false,
+                error: "The Free plan doesn't need checkout — you're already on it when no subscription is active.",
+            };
+        }
         const parsed = CheckoutInputSchema.safeParse({ plan, interval });
         if (!parsed.success) {
             return {
@@ -175,9 +206,12 @@ export async function create_checkout_session_action(
         }
         const price = stripe_price_id(planKey, billingInterval);
         if (!price) {
+            const envName =
+                PLANS[planKey].stripe_price_env?.[billingInterval] ??
+                "(no Stripe price env for this plan)";
             return {
                 ok: false,
-                error: `Stripe price is not configured for ${PLANS[planKey].name} (${billingInterval}): set ${PLANS[planKey].stripe_price_env[billingInterval]}.`,
+                error: `Stripe price is not configured for ${PLANS[planKey].name} (${billingInterval}): set ${envName}.`,
             };
         }
 

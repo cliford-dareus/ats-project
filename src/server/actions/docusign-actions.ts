@@ -342,7 +342,7 @@ export async function send_docusign_offer_action(
     const { orgId, userId } = await getAuthOrThrow();
     await requirePermission("application:edit");
 
-    // Plan gate: DocuSign offer letters are a Scale feature. Only
+    // Plan gate: DocuSign offer letters are a Pro feature. Only
     // SENDING is gated — refresh/void/read stay allowed so an
     // in-flight envelope is never stranded by a downgrade.
     const ent = await get_org_entitlements(orgId);

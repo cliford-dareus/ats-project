@@ -150,8 +150,8 @@ export async function set_job_syndication_action(
 
     // Plan gate: syndication writes require the syndication feature.
     const ent = await get_org_entitlements(orgId);
-    if (!has_plan_feature(ent, "syndication")) {
-        return { success: false, message: feature_upgrade_message("syndication") };
+    if (!has_plan_feature(ent, "job_syndication")) {
+        return { success: false, message: feature_upgrade_message("job_syndication") };
     }
 
     const job = await assertJobBelongsToOrg(jobId, orgId);
@@ -259,8 +259,8 @@ export async function mark_linkedin_posted_action(
 
     // Plan gate: recording a LinkedIn post is a syndication write.
     const ent = await get_org_entitlements(orgId);
-    if (!has_plan_feature(ent, "syndication")) {
-        return { success: false, message: feature_upgrade_message("syndication") };
+    if (!has_plan_feature(ent, "job_syndication")) {
+        return { success: false, message: feature_upgrade_message("job_syndication") };
     }
 
     const job = await assertJobBelongsToOrg(jobId, orgId);
@@ -317,8 +317,8 @@ export async function get_linkedin_posting_draft_action(
     // LinkedIn, so it follows the syndication feature (unlike the
     // read-only status actions, which stay ungated).
     const ent = await get_org_entitlements(orgId);
-    if (!has_plan_feature(ent, "syndication")) {
-        return { success: false, message: feature_upgrade_message("syndication") };
+    if (!has_plan_feature(ent, "job_syndication")) {
+        return { success: false, message: feature_upgrade_message("job_syndication") };
     }
 
     await assertJobBelongsToOrg(jobId, orgId);

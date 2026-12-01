@@ -36,8 +36,10 @@ import { db_get_organization_plugins_raw } from "../queries/drizzle/plugin-queri
 import { AVAILABLE_PLUGINS } from "@/plugins/registry";
 import { PLUGIN_PLAN_FEATURE } from "@/lib/billing/plans";
 import {
+  check_member_limit,
   feature_upgrade_message,
   get_org_entitlements,
+  member_limit_message,
   plugin_allowed,
 } from "@/server/billing/entitlements";
 
@@ -73,6 +75,14 @@ export const create_organization_invite = async (
   // Never trust client organizationId — invitations only for active session org
   if (data.organizationId !== orgId) {
     throw new Error("Cannot invite members to another organization");
+  }
+
+  // Plan cap: memberships + pending invitations count against the
+  // org's member limit. Nobody is removed on downgrade — invites
+  // simply stay blocked until the org is under its cap.
+  const memberCheck = await check_member_limit(orgId);
+  if (!memberCheck.allowed) {
+    throw new Error(member_limit_message(memberCheck));
   }
 
   // Invitees land on onboarding after accepting (Clerk rejects an empty

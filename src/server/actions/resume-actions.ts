@@ -10,9 +10,9 @@ import { canEditCandidate } from '@/server/permissions';
 import { generate, summarizeFromResume } from '@/server/resume-processing';
 import { record_activity } from '@/server/activity/record-activity';
 import {
-    AI_CREDITS_METRIC,
-    ai_credits_exhausted_message,
-    consume_ai_credit,
+    AI_SCORES_METRIC,
+    ai_scores_exhausted_message,
+    consume_ai_score,
     get_usage,
 } from '@/server/billing/entitlements';
 
@@ -57,17 +57,18 @@ export const create_application_summary = async (candidate_id: number) => {
     }
 
     // Plan metering: this summarize runs on the PLATFORM Gemini key, so
-    // it consumes one AI credit. Exhausted credits skip the AI call —
-    // the candidate/application data is untouched.
-    if (!(await consume_ai_credit(orgId))) {
-        const usage = await get_usage(orgId, AI_CREDITS_METRIC);
+    // it consumes one unit of the monthly AI allowance. An exhausted
+    // allowance skips the AI call — the candidate/application data is
+    // untouched.
+    if (!(await consume_ai_score(orgId))) {
+        const usage = await get_usage(orgId, AI_SCORES_METRIC);
         await record_activity({
-            action: 'billing.ai_credits_exhausted',
+            action: 'billing.ai_scores_exhausted',
             entity_type: 'candidate',
             entity_id: candidate_id,
-            summary: 'AI resume parsing skipped — monthly AI credits exhausted',
+            summary: 'AI resume parsing skipped — monthly AI scores exhausted',
         });
-        return { success: false, error: ai_credits_exhausted_message(usage) };
+        return { success: false, error: ai_scores_exhausted_message(usage) };
     }
 
     // Summarize the resume
@@ -158,16 +159,16 @@ export const generate_missing_fields = async (candidate_id: number, missing_fiel
     }
 
     // Plan metering: field generation also runs on the PLATFORM Gemini
-    // key — one AI credit per call, same exhausted behavior as above.
-    if (!(await consume_ai_credit(orgId))) {
-        const usage = await get_usage(orgId, AI_CREDITS_METRIC);
+    // key — one AI allowance unit per call, same exhausted behavior as above.
+    if (!(await consume_ai_score(orgId))) {
+        const usage = await get_usage(orgId, AI_SCORES_METRIC);
         await record_activity({
-            action: 'billing.ai_credits_exhausted',
+            action: 'billing.ai_scores_exhausted',
             entity_type: 'candidate',
             entity_id: candidate_id,
-            summary: 'AI resume parsing skipped — monthly AI credits exhausted',
+            summary: 'AI resume parsing skipped — monthly AI scores exhausted',
         });
-        return { success: false, error: ai_credits_exhausted_message(usage) };
+        return { success: false, error: ai_scores_exhausted_message(usage) };
     }
 
     // generate the missing fields

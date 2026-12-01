@@ -1110,13 +1110,15 @@ export const org_api_keys_relations = relations(org_api_keys, ({ one }) => ({
 //   • One row per org (unique organization FK, cascade on org delete).
 //   • `plan`/`status` are OUR enums, mapped from Stripe on every sync:
 //     Stripe incomplete_expired/unpaid/paused collapse into 'incomplete'.
-//   • The no-card app trial is a row with plan 'growth', status
+//   • The no-card app trial is a row with plan 'pro', status
 //     'trialing', no Stripe ids, trial_end = creation + 14 days. When the
 //     org checks out during the trial, the Stripe subscription is created
 //     with trial_end set to the app trial's end, so charging starts
-//     exactly when the trial does.
+//     exactly when the trial does. Free orgs are plan 'free', status
+//     'active', no Stripe ids; Enterprise is provisioned by setting
+//     plan 'enterprise' (no Stripe subscription).
 //   • `grace_until` is set when a payment fails (past_due): full
-//     entitlements until then, Starter limits after. Data is never
+//     entitlements until then, Free limits after. Data is never
 //     deleted on downgrade — limits only block new usage.
 // ─────────────────────────────────────────────────────────────────────────────
 export const org_billing = mysqlTable('org_billing', {
@@ -1125,7 +1127,7 @@ export const org_billing = mysqlTable('org_billing', {
         .notNull()
         .unique()
         .references(() => organization.clerk_id, { onDelete: 'cascade' }),
-    plan: mysqlEnum('plan', ['starter', 'growth', 'scale']).notNull().default('growth'),
+    plan: mysqlEnum('plan', ['free', 'starter', 'pro', 'enterprise']).notNull().default('pro'),
     status: mysqlEnum('status', ['trialing', 'active', 'past_due', 'canceled', 'incomplete']).notNull().default('trialing'),
     stripe_customer_id: varchar('stripe_customer_id', { length: 255 }).unique(),
     stripe_subscription_id: varchar('stripe_subscription_id', { length: 255 }).unique(),
@@ -1149,9 +1151,9 @@ export const org_billing_relations = relations(org_billing, ({ one }) => ({
 // Metered usage counters, one row per (org, metric, usage period).
 // period_start anchors to the org's billing cycle: monthly windows from
 // the subscription's period start (or the trial start), calendar month
-// once the org is on Starter limits without a subscription — resolved in
+// once the org is on Free limits without a subscription — resolved in
 // src/server/billing/entitlements.ts. Increments are atomic upserts; the
-// credit check locks the row (SELECT ... FOR UPDATE) so concurrent
+// allowance check locks the row (SELECT ... FOR UPDATE) so concurrent
 // consumers can never overspend a limit.
 export const org_usage = mysqlTable('org_usage', {
     id: int('id').primaryKey().autoincrement(),

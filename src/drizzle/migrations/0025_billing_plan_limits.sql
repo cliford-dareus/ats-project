@@ -1,7 +1,7 @@
 CREATE TABLE `org_billing` (
 	`id` int AUTO_INCREMENT NOT NULL,
 	`organization` varchar(255) NOT NULL,
-	`plan` enum('starter','growth','scale') NOT NULL DEFAULT 'growth',
+	`plan` enum('free','starter','pro','enterprise') NOT NULL DEFAULT 'pro',
 	`status` enum('trialing','active','past_due','canceled','incomplete') NOT NULL DEFAULT 'trialing',
 	`stripe_customer_id` varchar(255),
 	`stripe_subscription_id` varchar(255),
@@ -45,8 +45,8 @@ ALTER TABLE `attachments` ADD `file_size` int;--> statement-breakpoint
 ALTER TABLE `org_billing` ADD CONSTRAINT `org_billing_organization_organization_clerk_id_fk` FOREIGN KEY (`organization`) REFERENCES `organization`(`clerk_id`) ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE `org_usage` ADD CONSTRAINT `org_usage_organization_organization_clerk_id_fk` FOREIGN KEY (`organization`) REFERENCES `organization`(`clerk_id`) ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 -- Backfill (hand-appended): every existing organization starts its
--- 14-day Growth trial when this migration runs — no card, no Stripe
+-- 14-day Pro trial when this migration runs — no card, no Stripe
 -- ids yet. New orgs get the same row at creation time
 -- (create_organization in src/server/queries/drizzle/organization.ts).
 INSERT INTO `org_billing` (`organization`, `plan`, `status`, `trial_end`)
-SELECT `clerk_id`, 'growth', 'trialing', NOW() + INTERVAL 14 DAY FROM `organization`;
+SELECT `clerk_id`, 'pro', 'trialing', NOW() + INTERVAL 14 DAY FROM `organization`;

@@ -118,6 +118,18 @@ export class ATSPluginRegistry extends EventEmitter {
         this.enabledIntegrations = new Map(Object.entries(map));
     }
 
+    /**
+     * Disable specific integrations for this registry instance without
+     * touching the org's stored toggles (e.g. AI scorers when the
+     * org's monthly AI allowance is exhausted). Merges into the
+     * existing map so other toggles keep their state.
+     */
+    disableIntegrations(integrationIds: string[]): void {
+        for (const id of integrationIds) {
+            this.enabledIntegrations.set(id, false);
+        }
+    }
+
     /** True when the integration is enabled — defaults to true when no explicit toggle exists (mirrors dispatch()). */
     isIntegrationEnabled(integrationId: string): boolean {
         return this.enabledIntegrations.get(integrationId) ?? true;

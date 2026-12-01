@@ -310,7 +310,7 @@ export async function initiate_sterling_check_action(
     const { orgId, userId } = await getAuthOrThrow();
     await requirePermission("application:edit");
 
-    // Plan gate: background checks are a Scale feature. Only
+    // Plan gate: background checks are a Pro feature. Only
     // INITIATION is gated — refresh/read stay allowed so an in-flight
     // screening is never stranded by a downgrade.
     const ent = await get_org_entitlements(orgId);
