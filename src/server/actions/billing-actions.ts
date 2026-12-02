@@ -336,4 +336,12 @@ export async function create_portal_session_action(): Promise<UrlResult> {
         console.error("[billing] Failed to create portal session:", err);
         return { ok: false, error: "Could not open billing portal" };
     }
+<<<<<<< Updated upstream
+<<<<<<< Updated upstream
 }
+=======
+}
+>>>>>>> Stashed changes
+=======
+}
+>>>>>>> Stashed changes
