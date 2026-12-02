@@ -85,7 +85,7 @@ const CommunicationPage = async ({
                 {/* Page Header Bar */}
                 <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
                     <div>
-                        <h1 className="text-3xl font-bold text-foreground tracking-tight">Candidate Communications</h1>
+                        <h1 className="text-3xl font-bold text-foreground tracking-widder uppercase">Candidate Communications</h1>
                         <p className="text-xs text-muted-foreground font-medium mt-1">
                             Outbound email history, templates, and internal team notes. Candidate replies arrive
                             in your own mailbox via reply-to — they are not received here.

@@ -436,12 +436,4 @@ export const feature_upgrade_message = (feature: PlanFeatureKey): string =>
     `${PLAN_FEATURE_LABELS[feature]} is available on the ${PLANS[min_plan_for_feature(feature)].name} plan. Upgrade in Settings → Billing.`;
 
 export const ai_scores_exhausted_message = (usage: UsageSnapshot): string =>
-<<<<<<< Updated upstream
-<<<<<<< Updated upstream
     `Your plan's AI scores for this period are used up (${usage.used}/${format_limit(usage.limit)}). They reset on ${usage.period_end.toISOString().slice(0, 10)}, or upgrade in Settings → Billing.`;
-=======
-    `Your plan's AI scores for this period are used up (${usage.used}/${format_limit(usage.limit)}). They reset on ${usage.period_end.toISOString().slice(0, 10)}, or upgrade in Settings → Billing.`;
->>>>>>> Stashed changes
-=======
-    `Your plan's AI scores for this period are used up (${usage.used}/${format_limit(usage.limit)}). They reset on ${usage.period_end.toISOString().slice(0, 10)}, or upgrade in Settings → Billing.`;
->>>>>>> Stashed changes

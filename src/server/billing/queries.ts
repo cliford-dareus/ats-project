@@ -274,12 +274,4 @@ export const mark_org_past_due = async (orgId: string): Promise<void> => {
         entity_id: previous.id,
         summary: `Payment failed — ${PAST_DUE_GRACE_DAYS}-day grace period started (${PLANS[previous.plan].name} plan)`,
     });
-<<<<<<< Updated upstream
-<<<<<<< Updated upstream
 };
-=======
-};
->>>>>>> Stashed changes
-=======
-};
->>>>>>> Stashed changes

@@ -106,12 +106,4 @@ export const cancel_stripe_subscription_best_effort = async (
             error,
         );
     }
-<<<<<<< Updated upstream
-<<<<<<< Updated upstream
 };
-=======
-};
->>>>>>> Stashed changes
-=======
-};
->>>>>>> Stashed changes

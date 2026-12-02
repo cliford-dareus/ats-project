@@ -32,7 +32,7 @@ const ListPageTop = ({ name, count, file, data }: ListPageTopProps) => {
         <>
             <div className="flex items-center justify-between p-4 bg-muted border rounded-2xl mb-2 w-full">
                 <div className="items-center flex gap-2">
-                    <h1 className="text-2xl font-bold text-gray-900">{name.toUpperCase()}</h1>
+                    <h1 className="text-3xl font-bold text-foreground tracking-widder uppercase">{name.toUpperCase()}</h1>
                     <span className="px-2 bg-slate-300 flex items-center justify-center rounded">
                         {count}
                     </span>

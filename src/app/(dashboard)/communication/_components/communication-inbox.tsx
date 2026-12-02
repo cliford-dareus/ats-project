@@ -14,6 +14,7 @@ import {
     User,
     Send,
     Loader2,
+    Sparkles,
 } from "lucide-react";
 import { applyPlaceholders, cn } from "@/lib/utils";
 import { time_ago } from "@/lib/activity-labels";
@@ -121,6 +122,8 @@ const CommunicationInbox = ({
     const [sendError, setSendError] = useState<string | null>(null);
     const [actionError, setActionError] = useState<string | null>(null);
     const deliveryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const [isGeneratingAi, setIsGeneratingAi] = useState(false);
+
 
     // Templates for the reply composer: DB rows only. Seeded system
     // rows are in `templates` (isSystem); the constants list is the
@@ -440,6 +443,41 @@ const CommunicationInbox = ({
         </div>
     );
 
+    const handleGenerateAiReply = async () => {
+        if (!activeThread) return;
+        setIsGeneratingAi(true);
+
+        try {
+            const prompt = `Act as an expert, warm, professional recruiter. Draft a candidate response email based on this conversation history:
+
+              Candidate Name: ${activeThread.candidate_name}
+              Applied Role: ${activeThread.candidate_role}
+              Pipeline Stage: ${activeThread.candidate_status}
+              Last Message from Candidate: "${activeThread.last_message}"
+    
+              Write a tailored, professional response confirming next steps and answering their message naturally.`;
+
+            const res = await fetch("/api/apliko-ai/generate-text", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    prompt,
+                    systemInstruction: "You are an expert, warm, professional recruiter writing clear candidate correspondence."
+                })
+            });
+
+            const data = await res.json();
+            if (data.text) {
+                setMessageText(data.text.trim());
+            }
+        } catch (err) {
+            console.error("AI Email Generation Error:", err);
+            setMessageText(`Hi ${activeThread.candidate_name},\n\nThank you for your response regarding the ${activeThread.candidate_role} role. We are excited about your candidacy and will be in touch shortly with confirmed next steps.\n\nBest regards,\nHiring Team`);
+        } finally {
+            setIsGeneratingAi(false);
+        }
+    };
+    
     return (
         <div className="bg-card rounded-2xl border border-border shadow-sm overflow-hidden grid grid-cols-1 grid-rows-1 lg:grid-cols-12 min-h-[700px] h-[calc(100vh_-_235px)]">
             {/* LEFT COLUMN: Threads List & Folder Filters (4 Cols) */}
@@ -769,17 +807,39 @@ const CommunicationInbox = ({
 
                             {/* Template picker (email mode only) */}
                             {composerMode === 'reply' && (
-                                <select
-                                    value={selectedTemplate}
-                                    onChange={(e) => handleApplyTemplate(e.target.value)}
-                                    aria-label="Insert email template"
-                                    className="bg-muted border border-border rounded-xl px-3 py-1.5 text-xs font-bold text-foreground focus:outline-none cursor-pointer"
-                                >
-                                    <option value="">Insert Email Template...</option>
-                                    {allTemplates.map(t => (
-                                        <option key={t.key} value={t.templateId}>{t.label}</option>
-                                    ))}
-                                </select>
+                                <div className="flex items-center gap-2">
+                                    <select
+                                        value={selectedTemplate}
+                                        onChange={(e) => handleApplyTemplate(e.target.value)}
+                                        aria-label="Insert email template"
+                                        className="bg-muted border border-border rounded-xl px-3 py-1.5 text-xs font-bold text-foreground focus:outline-none cursor-pointer"
+                                    >
+                                        <option value="">Insert Email Template...</option>
+                                        {allTemplates.map(t => (
+                                            <option key={t.key} value={t.templateId}>{t.label}</option>
+                                        ))}
+                                    </select>
+
+                                    {/* AI Magic Draft Button */}
+                                    <button
+                                        type="button"
+                                        onClick={handleGenerateAiReply}
+                                        disabled={isGeneratingAi}
+                                        className="px-3.5 py-1.5 bg-brand-500/10 border border-brand-500/30 hover:bg-brand-500/20 text-brand-300 rounded-xl text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                    >
+                                        {isGeneratingAi ? (
+                                            <>
+                                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                                <span>Drafting...</span>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <Sparkles className="w-3.5 h-3.5 text-brand-400" />
+                                                <span>AI Smart Draft</span>
+                                            </>
+                                        )}
+                                    </button>
+                                </div>
                             )}
                         </div>
 
