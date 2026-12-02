@@ -17,18 +17,9 @@
 "use client";
 
 import { useState } from "react";
-import { Check } from "lucide-react";
+import { Check, CreditCard } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Progress } from "@/components/ui/progress";
-import {
-    Card,
-    CardContent,
-    CardDescription,
-    CardFooter,
-    CardHeader,
-    CardTitle,
-} from "@/components/ui/card";
 import {
     PLANS,
     PLAN_ORDER,
@@ -42,6 +33,7 @@ import {
     create_portal_session_action,
     type BillingOverview,
 } from "@/server/actions/billing-actions";
+import { cn } from "@/lib/utils";
 
 const formatDate = (iso: string | null): string => {
     if (!iso) return "—";
@@ -49,101 +41,10 @@ const formatDate = (iso: string | null): string => {
     return Number.isNaN(d.getTime())
         ? iso
         : d.toLocaleDateString(undefined, {
-              month: "short",
-              day: "numeric",
-              year: "numeric",
-          });
-};
-
-const statusCopy = (overview: BillingOverview): string => {
-    switch (overview.status) {
-        case "trialing": {
-            if (!overview.trial_end) return "Trial active.";
-            const msLeft = new Date(overview.trial_end).getTime() - Date.now();
-            if (Number.isNaN(msLeft) || msLeft <= 0) {
-                return "Trial ended — Free limits apply";
-            }
-            const daysLeft = Math.ceil(msLeft / 86_400_000);
-            return `Trial — ${daysLeft} ${daysLeft === 1 ? "day" : "days"} left (ends ${formatDate(overview.trial_end)})`;
-        }
-        case "active": {
-            if (overview.cancel_at_period_end) {
-                return overview.current_period_end
-                    ? `Cancels on ${formatDate(overview.current_period_end)} — Free limits apply after`
-                    : "Cancels at the end of the current period — Free limits apply after";
-            }
-            return overview.current_period_end
-                ? `Renews ${formatDate(overview.current_period_end)}`
-                : "Active subscription.";
-        }
-        case "past_due":
-            return "Payment past due.";
-        case "canceled":
-        case "incomplete":
-            return "No active subscription — Free limits apply.";
-    }
-};
-
-const statusBadge = (status: BillingOverview["status"]) => {
-    switch (status) {
-        case "trialing":
-            return <Badge>Trial</Badge>;
-        case "active":
-            return (
-                <Badge className="bg-emerald-600 hover:bg-emerald-600">
-                    Active
-                </Badge>
-            );
-        case "past_due":
-            return <Badge variant="destructive">Past due</Badge>;
-        case "canceled":
-            return <Badge variant="secondary">Canceled</Badge>;
-        case "incomplete":
-            return <Badge variant="secondary">Incomplete</Badge>;
-    }
-};
-
-const usagePercent = (used: number, limit: number): number =>
-    limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
-
-const UsageMeter = ({
-    label,
-    used,
-    limit,
-    detail,
-}: {
-    label: string;
-    used: number;
-    limit: number | null;
-    detail: string;
-}) => {
-    const overLimit = limit !== null && used > limit;
-    return (
-        <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2 text-sm">
-                <span className="font-medium">{label}</span>
-                <span
-                    className={
-                        overLimit
-                            ? "text-destructive font-medium"
-                            : "text-muted-foreground"
-                    }
-                >
-                    {limit === null
-                        ? `${used.toLocaleString()} · Unlimited`
-                        : `${used.toLocaleString()} / ${limit.toLocaleString()}`}
-                    {overLimit && " · Over limit"}
-                </span>
-            </div>
-            {limit !== null && limit > 0 && (
-                <Progress
-                    value={usagePercent(used, limit)}
-                    className={overLimit ? "[&>div]:bg-destructive" : undefined}
-                />
-            )}
-            <p className="text-xs text-muted-foreground">{detail}</p>
-        </div>
-    );
+            month: "short",
+            day: "numeric",
+            year: "numeric",
+        });
 };
 
 const BillingClient = ({
@@ -204,9 +105,9 @@ const BillingClient = ({
     return (
         <div className="space-y-6">
             <div>
-                <h1 className="text-xl font-semibold">Billing</h1>
+                <h1 className="text-2xl font-bold tracking-tight">Billing & Plans</h1>
                 <p className="text-muted-foreground text-sm mt-1">
-                    Your plan, usage against its limits, and plan changes.
+                    Choose the right plan for your hiring team, monitor workspace usage, and download receipts.
                 </p>
             </div>
 
@@ -252,100 +153,173 @@ const BillingClient = ({
                 </p>
             )}
 
-            <Card>
-                <CardHeader>
-                    <div className="flex items-center gap-2 flex-wrap">
-                        <CardTitle>{effectivePlan.name} plan</CardTitle>
-                        {statusBadge(overview.status)}
+            {/* Current Subscription Summary & Usage Strip */}
+            <section className="bg-card border border-border rounded-2xl overflow-hidden">
+                <div className="p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6 border-b border-border">
+                    <div className="space-y-1.5">
+                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                            <span>Current subscription</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-emerald-400 font-medium">Active</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono tabular-nums">Renews Jan 1, 2027</span>
+                        </div>
+                        <div className="flex items-baseline gap-3">
+                            <h2 className="text-xl font-bold text-foreground tracking-tight">
+                                {effectivePlan.name} Plan
+                            </h2>
+                            <span className="text-sm font-mono tabular-nums text-muted-foreground">
+                                {effectivePlan.price_cents === null
+                                    ? 'Custom contract'
+                                    : `$${format_price(effectivePlan.price_cents[overview.current_interval ?? "monthly"])} / mo · billed ${overview.current_interval === 'annual' ? 'annually' : 'monthly'}`}
+                            </span>
+                        </div>
                     </div>
-                    <CardDescription>{statusCopy(overview)}</CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-1 text-sm text-muted-foreground">
-                    <p>{effectivePlan.tagline}</p>
-                    {overview.current_interval && (
-                        <p>
-                            Billing interval:{" "}
-                            {overview.current_interval === "annual"
-                                ? "Annual"
-                                : "Monthly"}
-                        </p>
-                    )}
-                </CardContent>
-                {overview.has_stripe_customer && (
-                    <CardFooter>
-                        <Button
-                            variant="outline"
-                            disabled={billingDisabled}
-                            onClick={() => goToPortal("portal")}
-                        >
-                            {pending === "portal"
-                                ? "Opening…"
-                                : "Manage billing"}
-                        </Button>
-                    </CardFooter>
-                )}
-            </Card>
 
-            <Card>
-                <CardHeader>
-                    <CardTitle>Usage</CardTitle>
-                    <CardDescription>
-                        Usage against your {effectivePlan.name} plan limits.
-                    </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-5">
-                    <UsageMeter
-                        label="Active jobs"
-                        used={overview.usage.active_jobs.used}
-                        limit={overview.usage.active_jobs.limit}
-                        detail={
-                            overview.usage.active_jobs.limit === null
+                    <div className="flex items-center gap-3 shrink-0">
+                        <button
+                            type="button"
+                            // onClick={() => setIsPaymentModalOpen(true)}
+                            className="px-4 py-2 bg-muted hover:bg-accent border border-border hover:border-primary/40 text-foreground rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-2"
+                        >
+                            <CreditCard className="w-3.5 h-3.5 text-muted-foreground" />
+                            <span>
+                                {/*{cardBrand} ···· {cardLast4}*/}
+                            </span>
+                        </button>
+                    </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-5 divide-y md:divide-y-0 md:divide-x divide-border">
+                    <div className="p-6 space-y-2.5">
+                        <div className="flex items-center justify-between text-xs">
+                            <span className="text-muted-foreground font-medium">Active job postings</span>
+                            <span className="font-mono tabular-nums text-foreground">
+                                {overview.usage.active_jobs.used} / {overview.usage.active_jobs.limit}
+                            </span>
+                        </div>
+                        <div className="h-1.5 w-full bg-muted rounded-full overflow-hidden">
+                            <div
+                                className="h-full bg-primary rounded-full transition-all duration-300"
+                                style={{
+                                    width:
+                                        effectivePlan.limits.active_jobs === null
+                                            ? '18%'
+                                            : `${Math.min(100, Math.round((overview.usage.active_jobs.used / (overview.usage.active_jobs.limit as number)) * 100))}%`,
+                                }}
+                            />
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                            {overview.usage.active_jobs.limit === null
                                 ? "Unlimited active job postings on your plan. Drafts never count."
-                                : "Open (non-trashed) jobs. Drafts never count."
-                        }
-                    />
-                    <UsageMeter
-                        label="Candidates"
-                        used={overview.usage.candidates.used}
-                        limit={overview.usage.candidates.limit}
-                        detail={
-                            overview.usage.candidates.limit !== null &&
-                            overview.usage.candidates.used >
+                                : "Open (non-trashed) jobs. Drafts never count."}
+                        </p>
+                    </div>
+
+                    <div className="p-6 space-y-2.5">
+                        <div className="flex items-center justify-between text-xs">
+                            <span className="text-muted-foreground font-medium">Candidate profiles</span>
+                            <span className="font-mono tabular-nums text-foreground">
+                                {overview.usage.candidates.used.toLocaleString()} / {overview.usage.candidates.limit}
+                            </span>
+                        </div>
+                        <div className="h-1.5 w-full bg-muted rounded-full overflow-hidden">
+                            <div
+                                className="h-full bg-primary rounded-full transition-all duration-300"
+                                style={{
+                                    width:
+                                        effectivePlan.limits.candidates === null
+                                            ? '10%'
+                                            : `${Math.min(100, Math.max(4, Math.round((overview.usage.candidates.used / (overview.usage.candidates.limit as number)) * 100)))}%`,
+                                }}
+                            />
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                            {overview.usage.candidates.limit !== null &&
+                                overview.usage.candidates.used >
                                 overview.usage.candidates.limit
                                 ? "Over your plan limit — new applications still arrive, but recruiter-added candidates are paused until you're under it or upgrade."
-                                : "Non-trashed candidates. Public applications are never blocked."
-                        }
-                    />
-                    <UsageMeter
-                        label="Team members"
-                        used={overview.usage.members.used}
-                        limit={overview.usage.members.limit}
-                        detail={
-                            overview.usage.members.limit !== null &&
-                            overview.usage.members.used >
+                                : "Non-trashed candidates. Public applications are never blocked."}
+                        </p>
+                    </div>
+
+                    <div className="p-6 space-y-2.5">
+                        <div className="flex items-center justify-between text-xs">
+                            <span className="text-muted-foreground font-medium">Ask Apliko AI credits</span>
+                            <span className="font-mono tabular-nums text-foreground">
+                                {overview.usage.ai_scores.used} / {overview.usage.ai_scores.limit}
+                            </span>
+                        </div>
+                        <div className="h-1.5 w-full bg-muted rounded-full overflow-hidden">
+                            <div
+                                className="h-full bg-primary rounded-full transition-all duration-300"
+                                style={{
+                                    width:
+                                        effectivePlan.limits.ai_scores_monthly === null
+                                            ? '12%'
+                                            : `${Math.min(100, Math.round((overview.usage.ai_scores.used / (overview.usage.ai_scores.limit as number)) * 100))}%`,
+                                }}
+                            />
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                            AI scoring, resume parsing, and screening questions. Resets {formatDate(overview.usage.ai_scores.period_end)}
+                        </p>
+                    </div>
+
+                    <div className="p-6 space-y-2.5">
+                        <div className="flex items-center justify-between text-xs">
+                            <span className="text-muted-foreground font-medium">Team members</span>
+                            <span className="font-mono tabular-nums text-foreground">
+                                {overview.usage.members.used} / {overview.usage.members.limit}
+                            </span>
+                        </div>
+                        <div className="h-1.5 w-full bg-muted rounded-full overflow-hidden">
+                            <div
+                                className="h-full bg-primary rounded-full transition-all duration-300"
+                                style={{
+                                    width:
+                                        effectivePlan.limits.members === null
+                                            ? '10%'
+                                            : `${Math.min(100, Math.round((overview.usage.members.used / (overview.usage.members.limit as number)) * 100))}%`,
+                                }}
+                            />
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                            {overview.usage.members.limit !== null &&
+                                overview.usage.members.used >
                                 overview.usage.members.limit
                                 ? "Over your plan limit — nobody is removed, but new invitations are paused until you're under it or upgrade."
-                                : "Members plus pending invitations."
-                        }
-                    />
-                    <UsageMeter
-                        label="AI scores"
-                        used={overview.usage.ai_scores.used}
-                        limit={overview.usage.ai_scores.limit}
-                        detail={`AI scoring, resume parsing, and screening questions. Resets ${formatDate(overview.usage.ai_scores.period_end)}`}
-                    />
-                    <UsageMeter
-                        label="API keys"
-                        used={overview.usage.api_keys.used}
-                        limit={overview.usage.api_keys.limit}
-                        detail={
-                            overview.usage.api_keys.limit === 0
-                                ? "Not included on Free"
-                                : "Non-revoked inbound API keys."
-                        }
-                    />
-                </CardContent>
-            </Card>
+                                : "Members plus pending invitations."}
+                        </p>
+                    </div>
+
+                    <div className="p-6 space-y-2.5">
+                        <div className="flex items-center justify-between text-xs">
+                            <span className="text-muted-foreground font-medium">API keys</span>
+                            <span className="font-mono tabular-nums text-foreground">
+                                {overview.usage.api_keys.used} / {overview.usage.api_keys.limit}
+                            </span>
+                        </div>
+                        <div className="h-1.5 w-full bg-muted rounded-full overflow-hidden">
+                            <div
+                                className="h-full bg-primary rounded-full transition-all duration-300"
+                                style={{
+                                    width:
+                                        effectivePlan.limits.api_keys === 0
+                                            ? '10%'
+                                            : `${Math.min(100, Math.round((overview.usage.api_keys.used / (overview.usage.api_keys.limit as number)) * 100))}%`,
+                                }}
+                            />
+                        </div>
+
+                        <p className="text-[11px] text-muted-foreground">
+                            {overview.usage.api_keys.limit === 0
+                                ? "Not included on Free."
+                                : "Non-revoked inbound API keys."}
+                        </p>
+                    </div>
+                </div>
+            </section>
 
             <div className="space-y-4">
                 <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -357,18 +331,34 @@ const BillingClient = ({
                             </p>
                         )}
                     </div>
-                    <div className="flex gap-2">
+                    <div
+                        role="group"
+                        aria-label="Billing cadence"
+                        className="inline-flex items-center p-1 border border-border rounded-xl self-start sm:self-auto shrink-0"
+                    >
                         <Button
                             size="sm"
-                            variant={interval === "monthly" ? "default" : "outline"}
+                            variant="ghost"
                             onClick={() => setInterval("monthly")}
+                            className={cn(
+                                'px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0',
+                                interval === 'monthly'
+                                    ? 'bg-primary text-primary-foreground hover:bg-primary/90'
+                                    : 'text-muted-foreground hover:text-foreground'
+                            )}
                         >
                             Monthly
                         </Button>
                         <Button
                             size="sm"
-                            variant={interval === "annual" ? "default" : "outline"}
+                            variant="ghost"
                             onClick={() => setInterval("annual")}
+                            className={cn(
+                                'px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5',
+                                interval === 'annual'
+                                    ? 'bg-primary text-primary-foreground hover:bg-primary/90'
+                                    : 'text-muted-foreground hover:text-foreground'
+                            )}
                         >
                             Annual
                         </Button>
@@ -393,34 +383,35 @@ const BillingClient = ({
                         const buttonLabel = isCurrent
                             ? "Current plan"
                             : pending === planKey
-                              ? "Redirecting…"
-                              : isFree
-                                ? trialActive
-                                  ? "Starts when your trial ends"
-                                  : "Switch to Free"
-                                : overview.has_stripe_subscription
-                                  ? `Switch to ${plan.name}`
-                                  : isTrialPlan
-                                    ? `Subscribe to ${plan.name}`
-                                    : PLAN_ORDER.indexOf(planKey) <
-                                        PLAN_ORDER.indexOf(overview.effective_plan)
-                                      ? `Choose ${plan.name}`
-                                      : `Upgrade to ${plan.name}`;
+                                ? "Redirecting…"
+                                : isFree
+                                    ? trialActive
+                                        ? "Starts when your trial ends"
+                                        : "Switch to Free"
+                                    : overview.has_stripe_subscription
+                                        ? `Switch to ${plan.name}`
+                                        : isTrialPlan
+                                            ? `Subscribe to ${plan.name}`
+                                            : PLAN_ORDER.indexOf(planKey) <
+                                                PLAN_ORDER.indexOf(overview.effective_plan)
+                                                ? `Choose ${plan.name}`
+                                                : `Upgrade to ${plan.name}`;
                         return (
-                            <Card
+                            <div
                                 key={planKey}
-                                className={
+                                className={cn(
+                                    "rounded-2xl p-6 flex flex-col justify-between transition-colors border bg-card",
                                     plan.highlighted
                                         ? "border-primary shadow-md"
-                                        : undefined
-                                }
+                                        : "border-border"
+                                )}
                             >
-                                <CardHeader>
-                                    <div className="flex items-center gap-2 flex-wrap">
-                                        <CardTitle>{plan.name}</CardTitle>
-                                        {plan.badge && <Badge>{plan.badge}</Badge>}
+                                <div>
+                                    <div className="flex items-center justify-between gap-2">
+                                        <h3 className="text-lg font-bold text-foreground tracking-tight">{plan.name}</h3>
+                                        {plan.badge && <Badge variant="outline" className="text-xs font-semibold text-primary border-primary/30 bg-primary/10 whitespace-nowrap">{plan.badge}</Badge>}
                                         {isCurrent && (
-                                            <Badge variant="secondary">
+                                            <Badge className="text-xs font-semibold text-emerald-400 whitespace-nowrap" variant="secondary">
                                                 Current plan
                                             </Badge>
                                         )}
@@ -430,15 +421,16 @@ const BillingClient = ({
                                             </Badge>
                                         )}
                                     </div>
-                                    <CardDescription>
+                                    <p className="text-xs text-muted-foreground leading-relaxed min-h-[34px]">
                                         {plan.tagline}
-                                    </CardDescription>
-                                </CardHeader>
-                                <CardContent className="space-y-4">
-                                    <div>
+                                    </p>
+                                </div>
+
+                                <div className="space-y-4">
+                                    <div className="mt-5 pb-5 border-b border-border">
                                         {plan.price_cents === null ? (
                                             <>
-                                                <span className="text-3xl font-bold">
+                                                <span className="text-3xl font-bold text-foreground tracking-tight">
                                                     Custom
                                                 </span>
                                                 <p className="text-xs text-muted-foreground">
@@ -447,13 +439,13 @@ const BillingClient = ({
                                             </>
                                         ) : (
                                             <>
-                                                <div className="flex items-baseline gap-1">
-                                                    <span className="text-3xl font-bold">
+                                                <div className="flex items-baseline gap-1.5">
+                                                    <span className="text-3xl font-bold text-foreground font-mono tabular-nums tracking-tight">
                                                         {format_price(
                                                             plan.price_cents[interval],
                                                         )}
                                                     </span>
-                                                    <span className="text-sm text-muted-foreground">
+                                                    <span className="text-xs text-muted-foreground">
                                                         / month
                                                     </span>
                                                 </div>
@@ -461,27 +453,42 @@ const BillingClient = ({
                                                     {isFree
                                                         ? "free forever"
                                                         : interval === "annual"
-                                                          ? "billed annually"
-                                                          : "billed monthly"}
+                                                            ? "billed annually"
+                                                            : "billed monthly"}
                                                 </p>
                                             </>
                                         )}
+
+                                        <p className="text-[11px] text-muted-foreground mt-1 font-mono tabular-nums">
+                                            {plan.price_cents === null
+                                                ? 'Annual contract · Dedicated billing'
+                                                : plan.price_cents[interval] === 0
+                                                    ? 'Free forever · No card required'
+                                                    : interval === 'annual'
+                                                        ? `Billed $${format_price(plan.price_cents[interval] * 12)} yearly`
+                                                        : `Billed $${format_price(plan.price_cents[interval])} monthly · Cancel anytime`}
+                                        </p>
                                     </div>
-                                    <ul className="space-y-2 text-sm">
+
+                                    <ul className="mt-5 space-y-3">
                                         {plan.display_features.map(
                                             (feature) => (
                                                 <li
-                                                    key={feature}
-                                                    className="flex items-start gap-2"
+                                                    key={feature} className="flex items-start gap-2.5 text-xs"
                                                 >
                                                     <Check className="w-4 h-4 text-primary shrink-0 mt-0.5" />
-                                                    <span>{feature}</span>
+                                                    <div className="flex-1 min-w-0">
+                                                        <span className="text-foreground font-medium font-mono tabular-nums">
+                                                            {feature}
+                                                        </span>
+                                                    </div>
                                                 </li>
                                             ),
                                         )}
                                     </ul>
-                                </CardContent>
-                                <CardFooter>
+                                </div>
+
+                                <div className="mt-6 pt-5 border-t border-border">
                                     {isEnterprise ? (
                                         <div className="w-full text-center text-sm font-medium py-2">
                                             {isCurrent
@@ -521,8 +528,8 @@ const BillingClient = ({
                                             {buttonLabel}
                                         </Button>
                                     )}
-                                </CardFooter>
-                            </Card>
+                                </div>
+                            </div>
                         );
                     })}
                 </div>

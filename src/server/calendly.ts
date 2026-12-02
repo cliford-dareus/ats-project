@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// server/calendly.ts — Calendly API v2 client (server-only).
+// Calendly API v2 client (server-only).
 //
 // PAT auth only: `Authorization: Bearer <personal access token>`. There is
 // NO dated version header in Calendly API v2 — do not send one.

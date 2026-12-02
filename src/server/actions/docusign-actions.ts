@@ -1,7 +1,7 @@
 "use server";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// server/actions/docusign-actions.ts — DocuSign offer letters.
+// DocuSign offer letters.
 //
 // Tenant rule, as everywhere: the org ALWAYS comes from the Clerk session
 // (getAuthOrThrow / requirePermission) and the application is proven to

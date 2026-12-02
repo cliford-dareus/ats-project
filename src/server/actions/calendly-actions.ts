@@ -1,7 +1,7 @@
 "use server";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// server/actions/calendly-actions.ts — Calendly scheduling + webhooks.
+// Calendly scheduling + webhooks.
 //
 // Tenant rule, as everywhere: the org ALWAYS comes from the Clerk session
 // (getAuthOrThrow) — no client-supplied orgId is ever trusted. The PAT

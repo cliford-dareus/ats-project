@@ -1,7 +1,7 @@
 "use server";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// server/actions/syndication-actions.ts — job-board syndication.
+// job-board syndication.
 //
 // Tenant rule, as everywhere: the org ALWAYS comes from the Clerk
 // session (getAuthOrThrow / requirePermission) and the job is proven to
