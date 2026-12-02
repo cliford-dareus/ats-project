@@ -10,8 +10,8 @@
 import { auth } from "@clerk/nextjs/server";
 import { redirect } from "next/navigation";
 import { hasPermission } from "@/server/permissions";
-import { get_billing_overview_action } from "@/server/actions/billing-actions";
 import BillingClient from "./_components/billing-client";
+import { get_billing_overview_action } from "@/server/actions/billing-actions";
 
 interface Props {
     searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
@@ -44,8 +44,7 @@ const BillingPage = async ({ searchParams }: Props) => {
             : null;
 
     const result = await get_billing_overview_action();
-    console.log(result);
-    
+
     if (!result.ok) {
         return (
             <div className="p-6 space-y-2">
