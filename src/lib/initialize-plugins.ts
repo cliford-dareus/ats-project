@@ -31,8 +31,10 @@ async function getFactory(pluginId: string, resolveActorName?: ActorNameResolver
             return (await import("@/plugins/providers/docusign")).createDocuSignProvider;
         case "sterling":
             return (await import("@/plugins/providers/sterling")).createSterlingProvider;
-        case "slack-notify":
-            return (await import("@/plugins/providers/slack")).createSlackProvider;
+        case "slack-notify": {
+            const { createSlackProvider } = await import("@/plugins/providers/slack");
+            return (installed: InstalledPlugin) => createSlackProvider(installed, resolveActorName);
+        }
         case "teams-notify": {
             const { createTeamsProvider } = await import("@/plugins/providers/teams");
             return (installed: InstalledPlugin) => createTeamsProvider(installed, resolveActorName);

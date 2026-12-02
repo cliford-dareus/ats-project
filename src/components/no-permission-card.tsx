@@ -25,7 +25,7 @@ export function NoPermissionCard({
             </CardContent>
             <CardFooter>
                 <Button asChild>
-                    <Link href="/dashboard/subscription">Upgrade Account</Link>
+                    <Link href="/settings/billing">Upgrade Account</Link>
                 </Button>
             </CardFooter>
         </Card>

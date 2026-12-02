@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// server/zoom.ts — Zoom REST API v2 client (server-only).
+// Zoom REST API v2 client (server-only).
 //
 // Auth: Server-to-Server OAuth (account-level). The org creates a
 // Server-to-Server OAuth app in the Zoom Marketplace (Develop → Build App),

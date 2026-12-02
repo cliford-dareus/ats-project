@@ -249,7 +249,7 @@ export const create_application = async (
                         orgId,
                         candidateId: candidate_id,
                     });
-                    await persistCandidateResume(candidate_id, cvKey, `${info.firstName}'s Resume`);
+                    await persistCandidateResume(candidate_id, cvKey, `${info.firstName}'s Resume`, resumeFile.size);
                 }
                 return {
                     success: false,
@@ -353,7 +353,7 @@ export const create_application = async (
                 orgId,
                 candidateId: candidate_id,
             });
-            await persistCandidateResume(candidate_id, cvKey, `${info.firstName}'s Resume`);
+            await persistCandidateResume(candidate_id, cvKey, `${info.firstName}'s Resume`, resumeFile.size);
         }
 
         const [candidate] = await db
@@ -446,7 +446,10 @@ export const create_application = async (
 
 // Store a resume key on the candidate and keep exactly one RESUME
 // attachment pointing at it (update the existing one, or insert).
-const persistCandidateResume = async (candidateId: number, cvKey: string, fileName: string) => {
+// `fileSize` is the uploaded resume's byte size when known (billing
+// storage accounting reads attachments.file_size); best-effort — an
+// unknown size leaves the column null rather than guessing.
+const persistCandidateResume = async (candidateId: number, cvKey: string, fileName: string, fileSize?: number) => {
     await db.update(candidates).set({ cv_path: cvKey }).where(eq(candidates.id, candidateId));
 
     const [existing] = await db
@@ -463,7 +466,11 @@ const persistCandidateResume = async (candidateId: number, cvKey: string, fileNa
     if (existing) {
         await db
             .update(attachments)
-            .set({ file_name: fileName, file_url: cvKey })
+            .set({
+                file_name: fileName,
+                file_url: cvKey,
+                ...(fileSize !== undefined ? { file_size: fileSize } : {}),
+            })
             .where(eq(attachments.id, existing.id));
     } else {
         await db.insert(attachments).values({
@@ -471,6 +478,7 @@ const persistCandidateResume = async (candidateId: number, cvKey: string, fileNa
             file_url: cvKey,
             candidate_id: candidateId,
             attachment_type: "RESUME",
+            ...(fileSize !== undefined ? { file_size: fileSize } : {}),
         });
     }
 };

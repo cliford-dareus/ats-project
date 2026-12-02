@@ -66,7 +66,7 @@ const Card = ({ data, handleDragStart, stage, jobDetails }: Props) => {
                         <div className="flex items-center gap-2 mt-0.5">
                             <Link
                                 href={`${stage.stage_name === "Applied" ? `/applications/${data.id}/review/${data.candidate.id}` : `/applications/${data.candidate.id}`}`}
-                                className="text-[11px] text-blue-500 hover:text-blue-700 font-semibold flex items-center gap-1 transition-colors"
+                                className="text-[11px] text-primary hover:text-primary/80 font-semibold flex items-center gap-1 transition-colors"
                             >
                                 {stage.stage_name === "Applied" ? "Review Application" : "View Profile"}
                                 <ExternalLink size={10} />

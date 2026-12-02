@@ -32,6 +32,22 @@ import {
     type ReportTypeId,
 } from "@/lib/report-csv";
 import { ReportRange } from "@/lib/utils";
+import {
+    feature_upgrade_message,
+    get_org_entitlements,
+    has_plan_feature,
+} from "@/server/billing/entitlements";
+
+/**
+ * Plan gate for advanced reports (generation + CSV export). The basic
+ * reports overview (getReportData) stays available on every plan.
+ */
+const assert_advanced_reports = async (orgId: string): Promise<void> => {
+    const ent = await get_org_entitlements(orgId);
+    if (!has_plan_feature(ent, "advanced_reports")) {
+        throw new Error(feature_upgrade_message("advanced_reports"));
+    }
+};
 
 /**
  * Reports are computed from real org-scoped data only. Anything the app
@@ -426,6 +442,7 @@ export async function generateReport(
     const { orgId, userId } = await auth();
     if (!orgId || !userId) throw new Error("Unauthorized");
     await requirePermission("report:generate");
+    await assert_advanced_reports(orgId);
 
     if (!isReportType(reportType)) throw new Error("Invalid report type");
     if (!(dateRange.from instanceof Date) || !(dateRange.to instanceof Date)) {
@@ -480,6 +497,7 @@ export async function getGeneratedReportCsv(reportId: number): Promise<{ filenam
     const { orgId } = await auth();
     if (!orgId) throw new Error("Unauthorized");
     await requirePermission("report:view");
+    await assert_advanced_reports(orgId);
 
     const [row] = await db
         .select()

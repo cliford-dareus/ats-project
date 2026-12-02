@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// server/twilio-messaging.ts — the ONE path that texts a candidate.
+// the ONE path that texts a candidate.
 //
 // Shared by the automation engine's send_sms action (worker + server
 // action paths) and the manual send card on the application page, so

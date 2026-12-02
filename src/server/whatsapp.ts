@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// server/whatsapp.ts — Twilio WhatsApp API client (server-only).
+// Twilio WhatsApp API client (server-only).
 //
 // TRANSPORT DECISION (see also src/plugins/providers/whatsapp.ts):
 // WhatsApp goes through Twilio's WhatsApp API, NOT Meta's WhatsApp

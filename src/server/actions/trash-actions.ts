@@ -18,6 +18,13 @@ import { permanent_delete_job_listing_db } from "@/server/queries/drizzle/job-li
 import { delete_candidate_attachments } from "@/server/queries/mongo/attachment";
 import { delete_candidate_details } from "@/server/queries/mongo/candidate-details";
 import { delete_candidate_notes } from "@/server/queries/mongo/note";
+import { db } from "@/drizzle/db";
+import { job_listings } from "@/drizzle/schema";
+import { and, eq, isNotNull } from "drizzle-orm";
+import {
+    active_job_limit_message,
+    check_active_job_limit,
+} from "@/server/billing/entitlements";
 
 // Trash is permission-gated with the EXISTING permissions — no new ones:
 // viewing a type needs its :view permission, restoring or permanently
@@ -147,6 +154,30 @@ export const restore_trash_item_action = async (unsafeData: z.infer<typeof trash
     const { type, id } = parsed.data;
     if (!(await hasPermission(DELETE_PERMISSION[type]))) {
         return { error: true, message: "You don't have permission to restore this item" };
+    }
+
+    // Plan limit: restoring a trashed job whose status is OPEN re-opens
+    // an active job, so it counts against the active-job limit exactly
+    // like a publish. Restoring candidates/applications never does.
+    if (type === "job") {
+        const [trashedJob] = await db
+            .select({ status: job_listings.status })
+            .from(job_listings)
+            .where(and(
+                eq(job_listings.id, id),
+                eq(job_listings.organization, orgId),
+                isNotNull(job_listings.deleted_at),
+            ))
+            .limit(1);
+        if (trashedJob?.status === "OPEN") {
+            const check = await check_active_job_limit(orgId);
+            if (!check.allowed) {
+                return {
+                    error: true,
+                    message: `${active_job_limit_message(check)} (restoring this job would exceed it)`,
+                };
+            }
+        }
     }
 
     const result =

@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/drizzle/db";
 import { activity_log, usersTable } from "@/drizzle/schema";
 
-export type ActivityEntityType = 'job' | 'candidate' | 'application' | 'interview' | 'plugin';
+export type ActivityEntityType = 'job' | 'candidate' | 'application' | 'interview' | 'plugin' | 'billing';
 
 // Worker-safe system logger lives in record-activity-system.ts (no
 // `server-only`, no Clerk — the tsx worker cannot import this file, so

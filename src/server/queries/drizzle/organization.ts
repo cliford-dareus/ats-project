@@ -3,7 +3,7 @@ import { db } from "@/drizzle/db";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { GeneralSettingsUpdate } from "@/types";
 import { departmentSchema, organizationSchema } from "@/zod";
-import { departments, org_to_department, organization, organization_member, users_table } from "@/drizzle/schema";
+import { departments, org_billing, org_to_department, organization, organization_member, users_table } from "@/drizzle/schema";
 import { CACHE_TAGS, dbCache, getGlobalTag, getIdTag, revalidateDbCache } from "@/lib/cache";
 import {
     encrypt_org_plugin_record_credentials,
@@ -12,13 +12,27 @@ import {
     resolve_saved_plugin_credentials,
 } from "@/lib/plugin-encryption";
 import type { OrgPluginRecord, OrgPluginSettings } from "@/types";
+import { trial_billing_values } from "@/server/billing/queries";
 
 export const create_organization = async (data: z.infer<typeof organizationSchema>) => {
-    const result = await db.insert(organization).values({
-        clerk_id: data.clerk_id,
-        name: data.name,
-        subdomain: data.subdomain
-    }).$returningId();
+    // Org row + billing trial row in ONE transaction: an org must never
+    // exist without its 14-day Pro trial (entitlements treat a
+    // missing billing row as Free, which would silently rob a new
+    // org of its trial). The trial insert is duplicate-safe.
+    const result = await db.transaction(async (trx) => {
+        const inserted = await trx.insert(organization).values({
+            clerk_id: data.clerk_id,
+            name: data.name,
+            subdomain: data.subdomain
+        }).$returningId();
+
+        await trx
+            .insert(org_billing)
+            .values(trial_billing_values(data.clerk_id))
+            .onDuplicateKeyUpdate({ set: { organization: sql`organization` } });
+
+        return inserted;
+    });
 
     revalidateDbCache({ tag: CACHE_TAGS.organizations, orgId: data.clerk_id });
     return result;

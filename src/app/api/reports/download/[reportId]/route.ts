@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@clerk/nextjs/server';
 import { canViewReport } from '@/server/permissions';
 import { getGeneratedReportCsv } from '@/server/actions/reports-actions';
+import {
+  feature_upgrade_message,
+  get_org_entitlements,
+  has_plan_feature,
+} from '@/server/billing/entitlements';
 
 export async function GET(
   request: NextRequest,
@@ -16,6 +21,15 @@ export async function GET(
 
     if (!(await canViewReport())) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    // Plan gate: CSV export is an advanced-reports feature (Starter+).
+    const ent = await get_org_entitlements(orgId);
+    if (!has_plan_feature(ent, 'advanced_reports')) {
+      return NextResponse.json(
+        { error: feature_upgrade_message('advanced_reports') },
+        { status: 403 }
+      );
     }
 
     const { reportId } = await params;

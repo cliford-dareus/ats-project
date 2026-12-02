@@ -1,11 +1,7 @@
 {
   "version": "5",
   "dialect": "mysql",
-<<<<<<< Updated upstream
   "id": "21ecab1f-bb62-4c0b-b7f7-779bddfc1940",
-=======
-  "id": "cdb64498-d2e8-4075-b564-21cc9fc7c0e1",
->>>>>>> Stashed changes
   "prevId": "af972b2a-194b-47dc-b9be-ffbfa62eac36",
   "tables": {
     "activity_log": {
@@ -1871,7 +1867,6 @@
       "uniqueConstraints": {},
       "checkConstraint": {}
     },
-<<<<<<< Updated upstream
     "org_api_keys": {
       "name": "org_api_keys",
       "columns": {
@@ -2013,8 +2008,6 @@
       },
       "checkConstraint": {}
     },
-=======
->>>>>>> Stashed changes
     "org_to_department": {
       "name": "org_to_department",
       "columns": {
