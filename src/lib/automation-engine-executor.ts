@@ -160,7 +160,9 @@ async function resolveAutomationTarget(
         user_id: context.user_id,
         candidate: { id: candidate.id, name: candidate.name, email: candidate.email },
         job: { job_id: job.job_id, job_name: job.job_name, job_department: jobDepartment },
-        settings: { ...(context.settings ?? {}) },
+        // Settings allowlist: only the DB-resolved application id crosses
+        // into integrations — caller settings (recruiterEmail, …) never do.
+        settings: { applicationId },
     };
 
     return {
@@ -172,52 +174,6 @@ async function resolveAutomationTarget(
         job: { job_id: job.job_id, job_name: job.job_name, job_department: jobDepartment },
         trustedContext,
     };
-}
-
-/** Org's Resend plugin settings (decrypted server-side), for email sends. */
-async function getOrgResendSettings(orgId: string) {
-    // B4: decrypt ONLY Resend's key (same pattern as listResendDomains) —
-    // a bad Google key must not break Resend sends and vice versa. Any
-    // failure degrades to "no Resend settings" (callers fall back to the
-    // env key / dev behaviour) instead of throwing.
-    const empty = {
-        apiKey: undefined as string | undefined,
-        fromAddress: undefined as string | undefined,
-        companyName: undefined as string | undefined,
-        recruiterEmail: undefined as string | undefined,
-        hiringManagerEmail: undefined as string | undefined,
-    };
-    try {
-        const { db_get_organization_plugins_raw } = await import(
-            "@/server/queries/drizzle/plugin-queries"
-        );
-        const { decrypt_plugin_secret } = await import("@/lib/plugin-encryption");
-        const record = await db_get_organization_plugins_raw(orgId);
-        const stored = record.settings?.["resend"];
-        const config = stored?.config ?? {};
-        const base = {
-            fromAddress: config?.fromAddress as string | undefined,
-            companyName: config?.companyName as string | undefined,
-            recruiterEmail: config?.recruiterEmail as string | undefined,
-            hiringManagerEmail: config?.hiringManagerEmail as string | undefined,
-        };
-        const encryptedKey = stored?.credentials?.apiKey;
-        if (!encryptedKey) return { ...empty, ...base };
-        try {
-            return { ...base, apiKey: decrypt_plugin_secret(encryptedKey) };
-        } catch (err) {
-            console.warn(
-                `[AutomationEngine] Resend API key for org ${orgId} could not be decrypted — sending without org key (${err instanceof Error ? err.message : String(err)})`,
-            );
-            return { ...empty, ...base };
-        }
-    } catch (err) {
-        console.warn(
-            `[AutomationEngine] Could not load Resend settings for org ${orgId}:`,
-            err instanceof Error ? err.message : String(err),
-        );
-        return empty;
-    }
 }
 
 /**
@@ -297,10 +253,14 @@ export async function executeActionInternal(
             }
             const message = interpolate(action.message, vars);
             const { send_candidate_sms } = await import("@/server/twilio-messaging");
+            // Do-not-contact, consent, and phone binding are
+            // enforced (and ledgered) inside send_candidate_sms.
             const sent = await send_candidate_sms({
                 orgId,
                 candidateId: target.candidateId,
+                applicationId: target.applicationId,
                 message,
+                sentBy: target.userId !== "system" ? target.userId : undefined,
             });
 
             // Worker-safe activity record (no Clerk session in the
@@ -313,7 +273,7 @@ export async function executeActionInternal(
                 action: "twilio_sms_sent",
                 entity_type: "application",
                 entity_id: target.applicationId,
-                summary: `SMS sent to ${target.candidate.name} (${sent.to}) via Twilio (SID ${sent.messageSid}, status: ${sent.status}): "${message.slice(0, 80)}${message.length > 80 ? "…" : ""}"`,
+                summary: `SMS sent to ${target.candidate.name} (${sent.to}) via Twilio (SID ${sent.messageSid}, status: ${sent.status}${sent.smsMessageId ? `, message #${sent.smsMessageId}` : ""}): "${message.slice(0, 80)}${message.length > 80 ? "…" : ""}"`,
             });
 
             console.log(`[AutomationEngine] send_sms → ${target.candidate.name} (${sent.to}) via Twilio (SID ${sent.messageSid}, status ${sent.status})`);
@@ -330,70 +290,60 @@ export async function executeActionInternal(
             const subject = interpolate(action.subject, vars);
             const body = interpolate(action.body, vars);
 
-            const resend = await getOrgResendSettings(orgId);
-            const toEmail =
-                action.to === "candidate" ? target.candidate.email :
-                    action.to === "recruiter" ? (resend.recruiterEmail ?? (context.settings?.recruiterEmail as string | undefined)) :
-                    (resend.hiringManagerEmail ?? (context.settings?.hiringManagerEmail as string | undefined));
-
-            if (!toEmail) {
-                throw new Error(`Cannot send email: no recipient email for "${action.to}"`);
-            }
-
-            // Resolve the org's Resend API key from plugin settings, falling back
-            // to the environment variable. If no key is available at all, skip
-            // gracefully in dev (matching the communication-log behaviour).
-            const apiKey = resend.apiKey || process.env.RESEND_API_KEY;
-
-            const fromAddress =
-                resend.fromAddress ||
-                process.env.RESEND_FROM_EMAIL ||
-                "recruiting@aplico.online";
-            const companyName =
-                resend.companyName ||
-                process.env.COMPANY_NAME ||
-                "Talent Team";
-
-            if (!apiKey) {
-                if (process.env.NODE_ENV === "production") {
-                    throw new Error("No Resend API key configured for email delivery");
+            // Recipients are DB/config-resolved only. Candidate mail goes
+            // to the DB candidate's email; staff mail goes to the stored
+            // Resend config value (active config only, re-validated as an
+            // email). Caller settings are NEVER consulted — a context
+            // recruiterEmail/hiringManagerEmail used to be a fallback
+            // here, which let a crafted context redirect staff mail.
+            const { is_valid_email_address, resolve_resend, send_org_email } =
+                await import("@/server/email/org-mailer");
+            const toCandidate = action.to === "candidate";
+            let toEmail: string;
+            if (toCandidate) {
+                const { assert_application_contactable } = await import("@/server/org-asserts");
+                await assert_application_contactable(target.applicationId, orgId);
+                if (!is_valid_email_address(target.candidate.email)) {
+                    throw new Error(`Cannot send email: candidate ${target.candidate.name} has no valid email on file`);
                 }
-                // Dev mode: log and skip gracefully
-                console.warn(
-                    `[AutomationEngine] send_email (DEV — no API key) → ${toEmail}: "${subject}"`,
-                );
-                return {
-                    to: toEmail,
-                    subject,
-                    status: "skipped",
-                    reason: "No Resend API key configured (dev mode)",
-                };
+                toEmail = target.candidate.email;
+            } else {
+                const resend = await resolve_resend(orgId);
+                if (resend.resendBroken) {
+                    throw new Error(resend.resendError ?? "Resend is configured but its API key could not be loaded");
+                }
+                const label = action.to === "recruiter" ? "Recruiter email" : "Hiring manager email";
+                const staffEmail = action.to === "recruiter" ? resend.recruiterEmail : resend.hiringManagerEmail;
+                if (!is_valid_email_address(staffEmail)) {
+                    throw new Error(`Cannot send email: no ${label.toLowerCase()} is configured — set ${label} in Settings → Resend`);
+                }
+                toEmail = staffEmail;
             }
 
-            const { sendEmail } = await import("@/lib/resend");
-            const html = body
-                .split("\n")
-                .map((line) => `<p style="margin:0 0 12px;line-height:1.6">${line || "&nbsp;"}</p>`)
-                .join("");
-
-            const { id: emailId } = await sendEmail({
-                apiKey,
-                from: `${companyName} <${fromAddress}>`,
+            // The one mail path: log-first, fail-closed, honest result.
+            // Staff mail links to the candidate/application in the log
+            // but does NOT attach to the candidate's thread.
+            const result = await send_org_email({
+                orgId,
                 to: toEmail,
+                toName: toCandidate ? target.candidate.name : undefined,
                 subject,
-                html,
-                tags: [
-                    { name: "event", value: "automation_email" },
-                    { name: "org", value: orgId },
-                ],
+                text: body,
+                type: "automation",
+                candidateId: target.candidateId,
+                threadCandidateId: toCandidate ? target.candidateId : undefined,
+                applicationId: target.applicationId,
+                sentBy: target.userId !== "system" ? target.userId : undefined,
             });
+            if (!result.success) {
+                throw new Error(result.error ?? "Automation email failed to send");
+            }
 
-            console.log(`[AutomationEngine] send_email → ${toEmail}: "${subject}" (id: ${emailId})`);
+            console.log(`[AutomationEngine] send_email → ${toEmail}: "${subject}" (id: ${result.resendId})`);
 
             // If the email is sent to a recruiter or hiring manager (internal
             // coworker), create an in-app notification so they are aware.
             if (action.to === "recruiter" || action.to === "hiring_manager") {
-                // Try to resolve the user ID from the email address
                 try {
                     const { db_get_org_members } = await import(
                         "@/server/queries/drizzle/organization"
@@ -415,7 +365,7 @@ export async function executeActionInternal(
                 }
             }
 
-            return { emailId, to: toEmail, subject };
+            return { emailId: result.resendId, to: toEmail, subject, logId: result.logId };
         }
 
         case "fire_integration": {
@@ -429,6 +379,12 @@ export async function executeActionInternal(
             const integration = registry.getIntegration(action.providerId, action.integrationId);
             if (!integration) {
                 throw new Error(`Integration ${action.providerId}:${action.integrationId} not found`);
+            }
+            // A disabled integration is skipped, never executed — the
+            // skip is the recorded result so the run stays auditable.
+            if (!registry.isIntegrationEnabled(action.integrationId)) {
+                console.log(`[AutomationEngine] fire_integration skipped (disabled): ${action.providerId}:${action.integrationId}`);
+                return { skipped: true, reason: `Integration ${action.integrationId} is disabled for this organization` };
             }
             const result = await integration.execute(event, trustedContext);
             console.log(`[AutomationEngine] fire_integration → ${action.providerId}:${action.integrationId}`);

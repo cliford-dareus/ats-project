@@ -1,8 +1,9 @@
 import mongoose from "mongoose";
 
-export type CommunicationStatus = "sent" | "failed" | "draft";
+export type CommunicationStatus = "sent" | "failed" | "pending" | "draft";
 export type CommunicationType =
     | "manual"
+    | "automation"
     | "application_confirmation"
     | "interview_invite"
     | "interview_hold"
@@ -29,6 +30,14 @@ interface CommunicationLogInterface extends mongoose.Document {
     status?: "sent" | "failed" | "pending";
     resend_id?: string;
     error?: string;
+    // Email metadata (all optional — legacy docs predate these fields).
+    subject?: string;
+    to?: string;
+    type?: CommunicationType;
+    candidateId?: number;
+    applicationId?: number;
+    templateId?: string;
+    sentBy?: string;
     mentions: {
         userId: string,      // Clerk id
         name: string,        // snapshot at write time
@@ -52,6 +61,13 @@ const CommunicationLogSchema = new mongoose.Schema<CommunicationLogInterface>(
         status: { type: String, enum: ["sent", "failed", "pending"] },
         resend_id: { type: String },
         error: { type: String },
+        subject: { type: String },
+        to: { type: String },
+        type: { type: String },
+        candidateId: { type: Number },
+        applicationId: { type: Number },
+        templateId: { type: String },
+        sentBy: { type: String },
         mentions: { type: [] },
         mentionedUserIds: { type: [] },
     },
@@ -59,6 +75,7 @@ const CommunicationLogSchema = new mongoose.Schema<CommunicationLogInterface>(
 );
 
 CommunicationLogSchema.index({ organizationId: 1, createdAt: -1 });
+CommunicationLogSchema.index({ organizationId: 1, candidateId: 1, createdAt: -1 });
 
 const CommunicationLog =
     mongoose.models.CommunicationLog ||

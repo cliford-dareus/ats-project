@@ -38,12 +38,16 @@ const SettingsSidebar = () => {
     const [active, setActive] = React.useState<string | null>(null);
 
     useEffect(() => {
-        if (pathname) {
-            const setting = settingsData.find((s) => s.url === pathname);
-            if (setting) {
-                setActive(setting.title);
-            }
-        }
+        if (!pathname) return;
+        // Prefix matching with the longest URL winning: plugin detail
+        // routes (/settings/resend) highlight Plugins, while section
+        // routes (/settings/organization) still highlight their own
+        // entry instead of the /settings prefix.
+        const matches = settingsData.filter(
+            (s) => pathname === s.url || pathname.startsWith(`${s.url}/`)
+        );
+        const best = matches.sort((a, b) => b.url.length - a.url.length)[0];
+        setActive(best?.title ?? null);
     }, [pathname]);
 
     return (

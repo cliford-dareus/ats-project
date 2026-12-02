@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 
-export type NotificationKind = "mention" | "automation" | "interview_confirmed" | "interview_declined" | "interview_expired" | "system";
+export type NotificationKind = "mention" | "automation" | "interview_confirmed" | "interview_declined" | "interview_expired" | "interview_cancelled" | "system";
 
 interface NotificationInterface extends mongoose.Document {
     organization_id: string;

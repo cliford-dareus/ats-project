@@ -281,6 +281,7 @@ export const candidates_relations = relations(candidates, ({ many }) => ({
     attachments: many(attachments),
     portal_tokens: many(candidate_portal_tokens),
     sms_consents: many(sms_consents),
+    sms_messages: many(sms_messages),
 }));
 
 // ── Candidate portal tokens ─────────────────────────────────────────────
@@ -325,7 +326,11 @@ export const applications = mysqlTable('applications', {
     job_id: int().references(() => job_listings.id),
     current_stage_id: int().references(() => stages.id),
     candidate: int().references(() => candidates.id, { onDelete: 'cascade' }),
-    can_contact: boolean().default(false),
+    // Default true (migration 0025): nothing ever set this meaningfully
+    // before the do-not-contact toggle existed, so false-by-default
+    // blocked legitimate outreach. Recruiters flip it per application
+    // via set_can_contact_action.
+    can_contact: boolean().default(true),
     position_in_stage: int("position_in_stage").notNull().default(0),
     organization: varchar({ length: 255 }).notNull(),
     subdomain: varchar({ length: 255 }).notNull(),
@@ -453,6 +458,12 @@ export const sms_consents = mysqlTable('sms_consents', {
     // Clerk user id that recorded this status (NULL for apply_form /
     // sms_reply sources, which have no staff actor).
     recorded_by: varchar('recorded_by', { length: 255 }),
+    // E.164 phone the consent covers, normalized at record time
+    // (migration 0025). Nullable: legacy rows predate phone binding —
+    // sends are allowed for them and the binding is stamped on the
+    // next consent update. When set, a send to a different current
+    // number is refused until consent is re-recorded.
+    phone_e164: varchar('phone_e164', { length: 32 }),
     recorded_at: timestamp('recorded_at').defaultNow().notNull(),
     note: varchar('note', { length: 500 }),
     created_at: timestamp('created_at').defaultNow().notNull(),
@@ -467,6 +478,43 @@ export const sms_consents = mysqlTable('sms_consents', {
 export const sms_consents_relations = relations(sms_consents, ({ one }) => ({
     candidate: one(candidates, {
         fields: [sms_consents.candidate_id],
+        references: [candidates.id],
+    }),
+}));
+
+// ── SMS message log (migration 0025) ─────────────────────────────────────
+// One row per attempted candidate SMS (success AND failure), mirroring
+// whatsapp_messages: status/error are Twilio's verbatim values, never
+// invented. Written by send_candidate_sms (the shared send core) so
+// automation and manual sends are both recorded. The activity log
+// keeps a human summary referencing this row's id.
+export const sms_messages = mysqlTable('sms_messages', {
+    id: int('id').primaryKey().autoincrement(),
+    application_id: int('application_id').notNull().references(() => applications.id, { onDelete: 'cascade' }),
+    candidate_id: int('candidate_id').notNull().references(() => candidates.id, { onDelete: 'cascade' }),
+    organization: varchar('organization', { length: 255 }).notNull(),
+    to_phone: varchar('to_phone', { length: 32 }).notNull(),
+    from_phone: varchar('from_phone', { length: 32 }),
+    body: text('body').notNull(),
+    twilio_sid: varchar('twilio_sid', { length: 64 }),
+    status: varchar('status', { length: 32 }),
+    error_message: text('error_message'),
+    sent_by: varchar('sent_by', { length: 255 }),
+    created_at: timestamp('created_at').defaultNow().notNull(),
+    updated_at: timestamp('updated_at').defaultNow().onUpdateNow().notNull(),
+}, (table) => ({
+    org_idx: index('sms_messages_org_idx').on(table.organization),
+    application_idx: index('sms_messages_application_idx').on(table.application_id),
+    candidate_idx: index('sms_messages_candidate_idx').on(table.candidate_id),
+}));
+
+export const sms_messages_relations = relations(sms_messages, ({ one }) => ({
+    application: one(applications, {
+        fields: [sms_messages.application_id],
+        references: [applications.id],
+    }),
+    candidate: one(candidates, {
+        fields: [sms_messages.candidate_id],
         references: [candidates.id],
     }),
 }));
@@ -691,6 +739,7 @@ export const applications_relations = relations(applications, ({ one, many }) =>
         references: [docusign_envelopes.application_id],
     }),
     whatsapp_messages: many(whatsapp_messages),
+    sms_messages: many(sms_messages),
     sterling_check: one(sterling_background_checks, {
         fields: [applications.id],
         references: [sterling_background_checks.application_id],
@@ -790,6 +839,10 @@ export const interviews = mysqlTable(
         hold_email_sent_at: timestamp('hold_email_sent_at'),
         // D6: reminder emails — set when the 24h reminder sweep sends.
         reminder_sent_at: timestamp('reminder_sent_at'),
+        // Set when the candidate receives the booking-details (invite)
+        // email: direct invite, Calendly/Zoom invite, or the hold-confirm
+        // candidate email. Hold emails stamp hold_email_sent_at instead.
+        invite_email_sent_at: timestamp('invite_email_sent_at'),
         // D1: reason recorded when a scheduled interview is cancelled.
         cancel_reason: varchar('cancel_reason', { length: 255 }),
         calendar_event_id: varchar('calendar_event_id', { length: 255 }),

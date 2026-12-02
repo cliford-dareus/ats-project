@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { uploadOrgLogoToR2 } from "@/lib/upload-file-to-r2";
 import { set_org_logo_action } from "@/server/actions/organization_actions";
+import { hasPermission } from "@/server/permissions";
 
 const ALLOWED_LOGO_MIME = new Set(["image/png", "image/jpeg", "image/webp"]);
 const MAX_LOGO_BYTES = 2 * 1024 * 1024;
@@ -14,9 +15,21 @@ const MAX_LOGO_BYTES = 2 * 1024 * 1024;
  */
 export async function POST(req: Request) {
     try {
-        const { userId, orgId } = await auth();
+        const { userId, orgId, orgRole } = await auth();
         if (!userId || !orgId) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        }
+
+        // Permission is checked BEFORE any upload: an unauthorized
+        // request must never write a blob to R2. (set_org_logo_action
+        // re-checks the same gate before persisting the key.)
+        const canManage =
+            orgRole === "org:admin" || (await hasPermission("settings:manage"));
+        if (!canManage) {
+            return NextResponse.json(
+                { error: "You do not have permission to update organization settings" },
+                { status: 403 }
+            );
         }
 
         const formData = await req.formData();

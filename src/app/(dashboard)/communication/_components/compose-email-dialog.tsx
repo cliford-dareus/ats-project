@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import {
     Dialog,
     DialogContent,
@@ -20,11 +20,24 @@ import {
     SelectTrigger,
     SelectValue,
 } from "@/components/ui/select";
-import { Cross, Loader2, Send } from "lucide-react";
 import {
-    sendManualEmailAction,
-} from "@/server/actions/communication-actions";
-import { CandidateType, EmailTemplateDTO } from "@/types";
+    Popover,
+    PopoverContent,
+    PopoverTrigger,
+} from "@/components/ui/popover";
+import {
+    Command,
+    CommandEmpty,
+    CommandGroup,
+    CommandInput,
+    CommandItem,
+    CommandList,
+} from "@/components/ui/command";
+import { Check, ChevronsUpDown, Loader2, Send, X } from "lucide-react";
+import { applyPlaceholders } from "@/lib/utils";
+import { sendManualEmailAction } from "@/server/actions/communication-actions";
+import type { CommunicationCandidateDTO } from "@/server/actions/communication-actions";
+import { EmailTemplateDTO, ThreadItem } from "@/types";
 
 type Props = {
     open: boolean;
@@ -36,8 +49,10 @@ type Props = {
         subject: string;
         body: string;
     }>;
-    onSent?: () => void;
-    candidates: CandidateType[];
+    onSent?: (thread: ThreadItem | undefined) => void;
+    candidates: CommunicationCandidateDTO[];
+    companyName: string | null;
+    preselectCandidateId: number | null;
 };
 
 const ComposeEmailDialog = ({
@@ -47,84 +62,110 @@ const ComposeEmailDialog = ({
     systemTemplates,
     onSent,
     candidates,
+    companyName,
+    preselectCandidateId,
 }: Props) => {
-    const [to, setTo] = useState("");
-    const [toName, setToName] = useState("");
-
-    const [subject, setSubject] = useState("");
-    const [body, setBody] = useState("");
+    const [selectedCandidate, setSelectedCandidate] = useState<CommunicationCandidateDTO | null>(null);
+    const [pickerOpen, setPickerOpen] = useState(false);
+    // Raw (unsubstituted) subject/body plus the template they came
+    // from; the rendered fields substitute variables for the
+    // currently selected candidate, so switching candidates
+    // re-renders the template text.
     const [templateKey, setTemplateKey] = useState<string>("none");
+    const [rawSubject, setRawSubject] = useState("");
+    const [rawBody, setRawBody] = useState("");
+    // Once the user edits a field, stop re-rendering it from the template.
+    const [subjectEdited, setSubjectEdited] = useState(false);
+    const [bodyEdited, setBodyEdited] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [pending, startTransition] = useTransition();
 
-    const [selectedCandidate, setSelectedCandidate] = useState<CandidateType | null>(null);
-
     const allTemplates = useMemo(() => {
-        const custom = templates.map((t) => ({
-            key: `custom:${t._id}`,
-            label: t.name,
+        const dbSystemIds = new Set(
+            templates.filter((t) => t.isSystem).map((t) => t.templateId),
+        );
+        const fromDb = templates.map((t) => ({
+            key: `db:${t._id}`,
+            label: t.isSystem ? `${t.name} (system)` : t.name,
             subject: t.subject,
             body: t.body,
             templateId: t.templateId,
         }));
-        const system = systemTemplates.map((t) => ({
-            key: `system:${t.templateId}`,
-            label: `${t.name} (system)`,
-            subject: t.subject,
-            body: t.body,
-            templateId: t.templateId,
-        }));
-        return [...custom, ...system];
+        const fromConstants = systemTemplates
+            .filter((t) => !dbSystemIds.has(t.templateId))
+            .map((t) => ({
+                key: `system:${t.templateId}`,
+                label: `${t.name} (system)`,
+                subject: t.subject,
+                body: t.body,
+                templateId: t.templateId,
+            }));
+        return [...fromDb, ...fromConstants];
     }, [templates, systemTemplates]);
 
-    const filteredCandidates = useMemo(() => {
-        if (to == "") {
-            setSelectedCandidate(null);
-            return [];
+    const activeTemplate = allTemplates.find((t) => t.key === templateKey) ?? null;
+
+    const substitutionVars = useMemo(
+        () => ({
+            candidateName: selectedCandidate?.name,
+            jobTitle: undefined,
+            companyName: companyName ?? undefined,
+        }),
+        [selectedCandidate, companyName],
+    );
+
+    const subject = subjectEdited || !activeTemplate
+        ? rawSubject
+        : applyPlaceholders(activeTemplate.subject, substitutionVars);
+    const body = bodyEdited || !activeTemplate
+        ? rawBody
+        : applyPlaceholders(activeTemplate.body, substitutionVars);
+
+    const reset = () => {
+        setSelectedCandidate(null);
+        setPickerOpen(false);
+        setTemplateKey("none");
+        setRawSubject("");
+        setRawBody("");
+        setSubjectEdited(false);
+        setBodyEdited(false);
+        setError(null);
+    };
+
+    // Deep-link preselect: open with the requested candidate selected.
+    useEffect(() => {
+        if (open && preselectCandidateId != null) {
+            const match = candidates.find((c) => c.id === preselectCandidateId);
+            if (match) setSelectedCandidate(match);
         }
-        return candidates.filter((candidate) => candidate.email.toLocaleLowerCase().includes(to.toLocaleLowerCase()));
-    }, [candidates, to]);
+    }, [open, preselectCandidateId, candidates]);
 
     const applyTemplate = (key: string) => {
         setTemplateKey(key);
-        if (key === "none") return;
-        const tpl = allTemplates.find((t) => t.key === key);
-        if (!tpl) return;
-        setSubject(tpl.subject);
-        setBody(tpl.body);
+        setSubjectEdited(false);
+        setBodyEdited(false);
+        if (key === "none") {
+            setRawSubject("");
+            setRawBody("");
+        }
     };
 
-    const reset = () => {
-        setTo("");
-        setToName("");
-        setSubject("");
-        setBody("");
-        setTemplateKey("none");
-        setError(null);
-    };
+    const isValid = selectedCandidate != null && subject.trim().length > 0 && body.trim().length > 0;
 
     const handleSend = () => {
+        if (!isValid || !selectedCandidate) return;
         setError(null);
         startTransition(async () => {
             try {
-                const selected = allTemplates.find((t) => t.key === templateKey);
-                await sendManualEmailAction({
-                    body,
-                    subject,
-                    to,
-                    toName,
-                    candidateId: selectedCandidate?.id,
-                    candidateName: selectedCandidate?.name,
-                    candidateEmail: selectedCandidate?.email,
-                    // Candidates have no avatar field — the server defaults
-                    // the thread avatar to "default-avatar.png".
-                    candidateRole: selectedCandidate?.role ?? "Soft",
-                    candidateStatus: selectedCandidate?.status ?? "ACTIVE",
-                    templateId: selected?.templateId,
+                const result = await sendManualEmailAction({
+                    body: body.trim(),
+                    subject: subject.trim(),
+                    candidateId: selectedCandidate.id,
+                    templateId: activeTemplate?.templateId,
                 });
                 reset();
                 onOpenChange(false);
-                onSent?.();
+                onSent?.(result.thread);
             } catch (e) {
                 setError(e instanceof Error ? e.message : "Failed to send");
             }
@@ -144,11 +185,90 @@ const ComposeEmailDialog = ({
                     <DialogTitle className="text-xl">Compose email</DialogTitle>
                     <DialogDescription>
                         Send a one-off message to a candidate. Start from a template or write
-                        from scratch.
+                        from scratch. Variables like {"{{candidateName}}"} are filled in when sent.
                     </DialogDescription>
                 </DialogHeader>
 
                 <div className="space-y-4 py-2">
+                    <div className="space-y-2">
+                        <Label htmlFor="compose-candidate">Candidate</Label>
+                        {selectedCandidate ? (
+                            <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/50 px-3 py-2">
+                                <span className="flex-1 min-w-0">
+                                    <span className="block text-sm font-medium truncate">{selectedCandidate.name}</span>
+                                    <span className="block text-xs text-muted-foreground truncate">{selectedCandidate.email}</span>
+                                </span>
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    className="h-7 w-7 shrink-0"
+                                    aria-label="Clear selected candidate"
+                                    onClick={() => setSelectedCandidate(null)}
+                                >
+                                    <X size={14} />
+                                </Button>
+                            </div>
+                        ) : (
+                            <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+                                <PopoverTrigger asChild>
+                                    <Button
+                                        id="compose-candidate"
+                                        type="button"
+                                        variant="outline"
+                                        role="combobox"
+                                        aria-expanded={pickerOpen}
+                                        className="w-full justify-between font-normal"
+                                    >
+                                        Search by name or email…
+                                        <ChevronsUpDown size={16} className="opacity-50" />
+                                    </Button>
+                                </PopoverTrigger>
+                                <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
+                                    <Command
+                                        filter={(value, search) => {
+                                            const candidate = candidates.find((c) => String(c.id) === value);
+                                            if (!candidate) return 0;
+                                            const haystack = `${candidate.name} ${candidate.email}`.toLowerCase();
+                                            return haystack.includes(search.toLowerCase()) ? 1 : 0;
+                                        }}
+                                    >
+                                        <CommandInput placeholder="Search by name or email…" />
+                                        <CommandList>
+                                            <CommandEmpty>No candidates match.</CommandEmpty>
+                                            <CommandGroup>
+                                                {candidates.map((candidate) => (
+                                                    <CommandItem
+                                                        key={candidate.id}
+                                                        value={String(candidate.id)}
+                                                        onSelect={() => {
+                                                            setSelectedCandidate(candidate);
+                                                            setPickerOpen(false);
+                                                        }}
+                                                    >
+                                                        <Check
+                                                            size={14}
+                                                            className="mr-2 opacity-0"
+                                                        />
+                                                        <span className="min-w-0">
+                                                            <span className="block truncate">{candidate.name}</span>
+                                                            <span className="block truncate text-xs text-muted-foreground">{candidate.email}</span>
+                                                        </span>
+                                                    </CommandItem>
+                                                ))}
+                                            </CommandGroup>
+                                        </CommandList>
+                                    </Command>
+                                </PopoverContent>
+                            </Popover>
+                        )}
+                        {!selectedCandidate && (
+                            <p className="text-xs text-muted-foreground">
+                                The email goes to the candidate&apos;s address on file.
+                            </p>
+                        )}
+                    </div>
+
                     <div className="space-y-2">
                         <Label>Start from template</Label>
                         <Select value={templateKey} onValueChange={applyTemplate}>
@@ -166,50 +286,16 @@ const ComposeEmailDialog = ({
                         </Select>
                     </div>
 
-                    <div className="w-full relative">
-                        <div className="space-y-2">
-                            <Label htmlFor="to">To (email)</Label>
-                            <div className="relative w-full">
-                                <Input
-                                    id="to"
-                                    type="email"
-                                    className="w-full"
-                                    placeholder="candidate@email.com"
-                                    value={to}
-                                    onChange={(e) => setTo(e.target.value)}
-                                />
-                                <Cross
-                                    className="absolute top-1/2 -translate-y-1/2 right-3 cursor-pointer"
-                                    onClick={() => { setTo(""); setSelectedCandidate(null); }}
-                                />
-                            </div>
-                        </div>
-
-                        {to && selectedCandidate == null && <div className="absolute top-full w-full !rounded-2xl bg-background shadow-md">
-                            <div className="p-0 rounded-2xl">
-                                {filteredCandidates.map((candidate) => (
-                                    <div
-                                        onClick={() => {
-                                            setSelectedCandidate(candidate);
-                                            setTo(candidate.email);
-                                            setToName(candidate.name);
-                                        }}
-                                        key={candidate.id}
-                                        className="px-4 py-2 hover:bg-accent cursor-pointer">
-                                        <span>{candidate.email}</span>
-                                    </div>
-                                ))}
-                            </div>
-                        </div>}
-                    </div>
-
                     <div className="space-y-2">
                         <Label htmlFor="subject">Subject</Label>
                         <Input
                             id="subject"
                             placeholder="Subject line"
                             value={subject}
-                            onChange={(e) => setSubject(e.target.value)}
+                            onChange={(e) => {
+                                setRawSubject(e.target.value);
+                                setSubjectEdited(true);
+                            }}
                         />
                     </div>
 
@@ -220,13 +306,16 @@ const ComposeEmailDialog = ({
                             rows={10}
                             placeholder="Write your message…"
                             value={body}
-                            onChange={(e) => setBody(e.target.value)}
+                            onChange={(e) => {
+                                setRawBody(e.target.value);
+                                setBodyEdited(true);
+                            }}
                             className="resize-y min-h-[180px]"
                         />
                     </div>
 
                     {error && (
-                        <p className="text-sm text-destructive bg-destructive/10 border border-destructive/20 rounded-lg px-3 py-2">
+                        <p className="text-sm text-destructive bg-destructive/10 border border-destructive/20 rounded-lg px-3 py-2" role="alert">
                             {error}
                         </p>
                     )}
@@ -240,7 +329,7 @@ const ComposeEmailDialog = ({
                     >
                         Cancel
                     </Button>
-                    <Button onClick={handleSend} disabled={pending}>
+                    <Button onClick={handleSend} disabled={pending || !isValid}>
                         {pending ? (
                             <Loader2 size={16} className="mr-2 animate-spin" />
                         ) : (

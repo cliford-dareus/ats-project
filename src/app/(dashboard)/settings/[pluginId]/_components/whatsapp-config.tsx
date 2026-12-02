@@ -75,6 +75,7 @@ const WhatsappConfig = ({ pluginId, settings, onSave }: ConfigProps) => {
     const [templateSid, setTemplateSid] = useState(savedTemplateSid);
     const [configError, setConfigError] = useState<string | null>(null);
     const [configSaved, setConfigSaved] = useState(false);
+    const [configSaving, setConfigSaving] = useState(false);
 
     useEffect(() => {
         setFromNumber(savedFromNumber);
@@ -82,6 +83,24 @@ const WhatsappConfig = ({ pluginId, settings, onSave }: ConfigProps) => {
     useEffect(() => {
         setTemplateSid(savedTemplateSid);
     }, [savedTemplateSid]);
+
+    // ── Dirty tracking (mirrors the sibling plugin configs) ──────────────
+    // The sender/template Save is disabled while clean; typed credentials
+    // count as unsaved work too, and a beforeunload guard warns before
+    // navigating away with edits.
+    const configDirty =
+        fromNumber !== savedFromNumber || templateSid !== savedTemplateSid;
+    const isDirty =
+        configDirty || accountSid.trim() !== "" || authToken.trim() !== "";
+
+    useEffect(() => {
+        if (!isDirty) return;
+        const guard = (e: BeforeUnloadEvent) => {
+            e.preventDefault();
+        };
+        window.addEventListener("beforeunload", guard);
+        return () => window.removeEventListener("beforeunload", guard);
+    }, [isDirty]);
 
     const handleConnect = async () => {
         const sid = accountSid.trim();
@@ -158,6 +177,7 @@ const WhatsappConfig = ({ pluginId, settings, onSave }: ConfigProps) => {
             return;
         }
         setConfigError(null);
+        setConfigSaving(true);
         try {
             // Config-only save: the masked credentials echo preserves the
             // stored SID/token server-side (see plugin-encryption).
@@ -169,6 +189,8 @@ const WhatsappConfig = ({ pluginId, settings, onSave }: ConfigProps) => {
             setTimeout(() => setConfigSaved(false), 2500);
         } catch (e) {
             setConfigError((e as Error).message || "Failed to save WhatsApp settings");
+        } finally {
+            setConfigSaving(false);
         }
     };
 
@@ -209,6 +231,13 @@ const WhatsappConfig = ({ pluginId, settings, onSave }: ConfigProps) => {
                 {saved && (
                     <span className="text-xs font-semibold whitespace-nowrap" style={{ color: "#10b981" }}>
                         ✓ Saved
+                    </span>
+                )}
+
+                {/* Unsaved-changes indicator (mirrors the sibling configs) */}
+                {isDirty && !configSaving && !connecting && (
+                    <span className="text-xs font-semibold whitespace-nowrap" style={{ color: "#f59e0b" }}>
+                        ● Unsaved changes
                     </span>
                 )}
             </div>
@@ -350,8 +379,8 @@ const WhatsappConfig = ({ pluginId, settings, onSave }: ConfigProps) => {
                 {configSaved && (
                     <p role="status" className="text-sm text-emerald-600">✓ Sender &amp; template saved</p>
                 )}
-                <Button type="button" onClick={handleSaveConfig}>
-                    Save sender &amp; template
+                <Button type="button" onClick={handleSaveConfig} disabled={!configDirty || configSaving}>
+                    {configSaving ? "Saving…" : "Save sender & template"}
                 </Button>
             </div>
         </div>

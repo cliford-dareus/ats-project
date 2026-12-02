@@ -8,9 +8,9 @@
 //    with the same in-memory fixed-window pattern as the interview-hold
 //    actions (src/lib/rate-limit.ts); a limited caller still gets the
 //    generic success shape, so the limit itself leaks nothing.
-//  - resend_portal_link_action: authenticated, application:view-gated
-//    (the permission the application detail page uses), org-scoped from
-//    the Clerk session — never from a client-supplied orgId.
+//  - resend_portal_link_action: authenticated, communication:send-
+//    gated (it sends email), org-scoped from the Clerk session —
+//    never from a client-supplied orgId.
 
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -19,7 +19,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { db } from "@/drizzle/db";
 import { applications } from "@/drizzle/schema";
 import { get_client_ip, rate_limit } from "@/lib/rate-limit";
-import { canViewApplication } from "@/server/permissions";
+import { canSendCommunication } from "@/server/permissions";
 import {
     request_portal_link_by_email,
     send_portal_link_for_candidate,
@@ -63,7 +63,7 @@ export async function resend_portal_link_action(
 ): Promise<{ success: boolean; message: string }> {
     const { userId, orgId } = await auth();
     const parsed = z.number().int().positive().safeParse(applicationId);
-    const allowed = await canViewApplication();
+    const allowed = await canSendCommunication();
 
     if (!userId || !orgId || !allowed || !parsed.success) {
         return { success: false, message: "Could not send the portal link." };
@@ -86,7 +86,7 @@ export async function resend_portal_link_action(
         return { success: false, message: "Could not send the portal link." };
     }
 
-    const result = await send_portal_link_for_candidate(application.candidateId, orgId);
+    const result = await send_portal_link_for_candidate(application.candidateId, orgId, parsed.data);
     if (!result.success) {
         return { success: false, message: "Could not send the portal link." };
     }

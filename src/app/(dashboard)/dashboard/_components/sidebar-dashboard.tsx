@@ -9,7 +9,22 @@ import { Button } from '@/components/ui/button';
 import Link from 'next/link';
 
 
-const SidebarDashboard = () => {
+type Props = {
+    /**
+     * True when the org has both a logo and a tagline (resolved
+     * server-side in the dashboard layout). The "Complete your company
+     * profile" card only shows while the profile is actually
+     * incomplete; a complete profile renders nothing rather than a
+     * permanent nag. Undefined (not resolved) also renders nothing —
+     * never claim the profile is incomplete without the data.
+     */
+    orgProfileComplete?: boolean;
+};
+
+const SidebarDashboard = ({ orgProfileComplete }: Props) => {
+    if (orgProfileComplete !== false) {
+        return null;
+    }
     return (
         <div className="flex flex-col overflow-y-auto h-[calc(100vh-125px)]">
             {/* The "Ask Apliko AI" card used to live here: an input and a
@@ -33,7 +48,7 @@ const SidebarDashboard = () => {
                         </div>
 
                         <p className="text-[11px] text-muted-foreground font-medium leading-relaxed my-2">
-                            Personalize your company&apos;s profile, invite team members and setup your company&apos;s career page.
+                            Your company profile is missing a logo or tagline. Add them so your career page shows your branding, and invite team members from settings.
                         </p>
 
 

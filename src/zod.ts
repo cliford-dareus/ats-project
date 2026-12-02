@@ -451,7 +451,6 @@ export type GeneralSettingsInput = z.infer<typeof generalSettingsSchema>;
 
 /** Integration ids that actually exist (one class each in the providers). */
 export const KNOWN_INTEGRATION_IDS = [
-    "resend-application-confirmation",
     "resume-score",
     "resume-score-openai",
     "slack-stage-changed",
@@ -463,7 +462,6 @@ const KNOWN_INTEGRATION_ID_SET: ReadonlySet<string> = new Set(KNOWN_INTEGRATION_
 
 /** Which integration belongs to which provider (fire_integration targets). */
 const FIRE_INTEGRATION_TARGETS: Record<string, string> = {
-    "resend-application-confirmation": "resend",
     "resume-score": "google",
     "resume-score-openai": "openai-scoring",
     "slack-stage-changed": "slack-notify",
@@ -702,6 +700,18 @@ export const orgPluginSettingsSchema = (pluginId: string) =>
                             code: z.ZodIssueCode.custom,
                             path: [key],
                             message: `Unknown integration id "${key}"`,
+                        });
+                        continue;
+                    }
+                    // Toggles are scoped to the plugin being saved: a
+                    // Slack save must not flip a Teams toggle (the map
+                    // used to accept any known id on any plugin).
+                    const owner = FIRE_INTEGRATION_TARGETS[key];
+                    if (owner !== pluginId) {
+                        ctx.addIssue({
+                            code: z.ZodIssueCode.custom,
+                            path: [key],
+                            message: `Integration "${key}" belongs to plugin "${owner}", not "${pluginId}"`,
                         });
                     }
                 }

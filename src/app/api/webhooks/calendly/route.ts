@@ -25,6 +25,8 @@ import {
     cancel_interview_db,
     get_interview_by_calendly_event_uri,
 } from "@/server/queries/drizzle/interview";
+import { create_notifications_db } from "@/server/queries/mongo/notifications";
+import { record_activity_system } from "@/server/activity/record-activity-system";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -136,6 +138,28 @@ export async function POST(req: NextRequest) {
         await cancel_interview_db(row.interview_id, row.organization, {
             hold_status: "NONE",
             reason: reason.slice(0, 255),
+        });
+        // Tell the interview's creator (job creator — interviews have
+        // no created_by) in-app + in the activity log. No candidate
+        // email: Calendly sends its own cancellation mail.
+        const who = row.candidate_name ?? "The candidate";
+        const what = row.job_name ?? "the role";
+        if (row.creator_id) {
+            await create_notifications_db(row.organization, [row.creator_id], {
+                kind: "interview_cancelled",
+                title: `Interview cancelled: ${who} — ${what}`,
+                body: `${who} cancelled the ${what} interview in Calendly${reason ? ` (${reason.slice(0, 200)})` : ""}.`,
+                link: row.applications_id ? `/applications/${row.applications_id}` : undefined,
+                actor_id: "system",
+                actor_name: "Calendly",
+            }).catch((error) => console.error("[calendly-webhook] Failed to notify creator:", error));
+        }
+        await record_activity_system({
+            orgId: row.organization,
+            action: "interview.cancelled",
+            entity_type: "interview",
+            entity_id: row.interview_id,
+            summary: `Interview with ${who} for ${what} cancelled in Calendly`.slice(0, 512),
         });
         console.log(
             `[calendly-webhook] Cancelled interview ${row.interview_id} (org ${row.organization}) from Calendly invitee.canceled`

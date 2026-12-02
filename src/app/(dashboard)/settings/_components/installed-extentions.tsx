@@ -22,6 +22,33 @@ function actionErrorMessage(result: unknown): string | null {
     return null;
 }
 
+/**
+ * Whether stored credentials exist, checked against each plugin's actual
+ * credential shape. The old check only looked for `apiKey`, so Slack,
+ * Teams, Twilio, and WhatsApp always read "Not configured" even with
+ * credentials saved. Values here are masked (•••• + last 4) — presence
+ * is all this can honestly claim.
+ */
+function hasSavedCredentials(plugin: InstalledPlugin): boolean {
+    const credentials = plugin.settings.credentials ?? {};
+    switch (plugin.id) {
+        case "slack-notify":
+        case "teams-notify":
+            return Boolean(credentials.webhookUrl);
+        case "twilio":
+        case "whatsapp":
+            return Boolean(credentials.accountSid && credentials.authToken);
+        case "zoom":
+            return Boolean(credentials.accountId && credentials.clientId && credentials.clientSecret);
+        case "sterling":
+            return Boolean(credentials.clientId && credentials.clientSecret);
+        case "docusign":
+            return Boolean(credentials.integrationKey && credentials.userId && credentials.privateKey);
+        default:
+            return Boolean(credentials.apiKey);
+    }
+}
+
 const InstalledExtensions = ({ installed, orgId }: InstalledExtensionsProps) => {
      const router = useRouter();
     const [, startTransition] = useTransition();
@@ -155,7 +182,7 @@ const InstalledExtensions = ({ installed, orgId }: InstalledExtensionsProps) => 
                             <div className="flex items-center gap-2 text-[10px] text-muted-foreground font-bold uppercase tracking-wider">
                                 <ProviderBadge
                                     providerId={plugin.id}
-                                    hasSavedKey={Boolean(plugin.settings.credentials?.apiKey)}
+                                    hasSavedKey={hasSavedCredentials(plugin)}
                                     active={plugin.settings.active}
                                 />
                             </div>
@@ -260,7 +287,7 @@ export function InactiveExtensions({ installed, orgId }: InstalledExtensionsProp
                             <div className="flex items-center gap-2 text-[10px] text-muted-foreground font-bold uppercase tracking-wider">
                                 <ProviderBadge
                                     providerId={plugin.id}
-                                    hasSavedKey={Boolean(plugin.settings.credentials?.apiKey)}
+                                    hasSavedKey={hasSavedCredentials(plugin)}
                                     active={false}
                                 />
                             </div>

@@ -78,3 +78,6 @@ export const canViewReport = () => hasPermission("report:view");
 
 export const canInviteMember = () => hasPermission("member:invite");
 export const canManageMember = () => hasPermission("member:manage");
+
+export const canViewCommunication = () => hasPermission("communication:view");
+export const canSendCommunication = () => hasPermission("communication:send");

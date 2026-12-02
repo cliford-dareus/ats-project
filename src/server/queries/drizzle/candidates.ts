@@ -205,6 +205,7 @@ export const get_candidate_by_id_db = async (unsafedata: number, orgId: string) 
             zoom_meeting_id: interviews.zoom_meeting_id,
             hold_status: interviews.hold_status,
             hold_expires_at: interviews.hold_expires_at,
+            invite_email_sent_at: interviews.invite_email_sent_at,
             interviewer_ids: interviews.interviewer_ids,
             created_at: interviews.created_at,
             updated_at: interviews.updated_at,

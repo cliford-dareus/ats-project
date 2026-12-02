@@ -66,8 +66,9 @@ const CreateNoteModal = ({ parent_id, parent_type, isOpen, setIsOpen, candidate_
         try {
             // Use mentions from MentionTextarea state, not the form's default empty array
             const response = await create_note({ ...data, candidate_id, mentions });
-            console.log(response);
-            if (typeof response === "string") {
+            // create_note returns the created note DTO on success and
+            // { error: true, message } on failure.
+            if (response && typeof response === "object" && !("error" in response && response.error)) {
                 form.reset();
                 setMentions([]);
                 setIsOpen(false);

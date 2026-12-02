@@ -78,3 +78,71 @@ export const assertInterviewBelongsToOrg = async (interviewId: number, orgId: st
     if (!interview) throw new AuthzError("Interview not found", 404);
     return interview;
 };
+
+// ── Do-not-contact guard (applications.can_contact) ─────────────────────
+// Worker-safe like the asserts above: automation send_email/send_sms
+// run in the BullMQ worker. The guard blocks OUTREACH (manual email,
+// automation mail/SMS, manual SMS/WhatsApp) when the relevant
+// application is marked can_contact=false. Transactional mail —
+// interview logistics, portal links, application confirmations — is
+// exempt by design and never calls this.
+
+export const DO_NOT_CONTACT_MESSAGE =
+    "Candidate is marked do-not-contact for this application — message not sent. Clear the do-not-contact flag on the application to resume outreach.";
+
+/** True when the application allows outreach (missing row reads as blocked). */
+export const is_application_contactable = async (
+    applicationId: number,
+    orgId: string,
+): Promise<boolean> => {
+    const [application] = await db
+        .select({ can_contact: applications.can_contact })
+        .from(applications)
+        .where(
+            and(
+                eq(applications.id, applicationId),
+                eq(applications.organization, orgId),
+                isNull(applications.deleted_at),
+            ),
+        )
+        .limit(1);
+    return application?.can_contact === true;
+};
+
+/** Throws the actionable do-not-contact error when outreach is blocked. */
+export const assert_application_contactable = async (
+    applicationId: number,
+    orgId: string,
+): Promise<void> => {
+    if (!(await is_application_contactable(applicationId, orgId))) {
+        throw new Error(DO_NOT_CONTACT_MESSAGE);
+    }
+};
+
+/**
+ * Candidate-level variant for candidate-scoped sends (manual compose):
+ * the candidate's most recent live application in this org decides.
+ * A candidate with no live application has no do-not-contact record,
+ * so outreach is allowed.
+ */
+export const assert_candidate_contactable = async (
+    candidateId: number,
+    orgId: string,
+): Promise<void> => {
+    const { desc } = await import("drizzle-orm");
+    const [latest] = await db
+        .select({ can_contact: applications.can_contact })
+        .from(applications)
+        .where(
+            and(
+                eq(applications.candidate, candidateId),
+                eq(applications.organization, orgId),
+                isNull(applications.deleted_at),
+            ),
+        )
+        .orderBy(desc(applications.created_at), desc(applications.id))
+        .limit(1);
+    if (latest && latest.can_contact !== true) {
+        throw new Error(DO_NOT_CONTACT_MESSAGE);
+    }
+};

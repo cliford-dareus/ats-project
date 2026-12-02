@@ -61,7 +61,8 @@ const PublicContextSchema = z.object({
         job_description: z.string().min(1).optional(),
         department: z.string().default(""),
     }).optional(),
-    settings: z.record(z.unknown()).default({}),
+    // Settings allowlist: only applicationId may cross this boundary.
+    settings: z.object({ applicationId: z.number().int().positive().optional() }).strip().default({}),
 });
 
 const RequestSchema = z.object({
@@ -130,18 +131,24 @@ export async function fire_public_trigger_action(
             return { ok: false, error: "Job not found" };
         }
 
-        // ── 3. Verify candidate belongs to this org (when supplied) ──────────
-        if (context.candidate?.id) {
-            const [candidate] = await db
-                .select({ id: candidates.id })
-                .from(candidates)
-                .where(and(eq(candidates.id, context.candidate.id), eq(candidates.organization, org.orgId), isNull(candidates.deleted_at)))
-                .limit(1);
+        // ── 3. Resolve the candidate from the DB (event id, org-scoped) ─────
+        // The queued context's candidate is rebuilt from this row below —
+        // caller-supplied candidate name/email are NEVER forwarded (they
+        // used to flow into integration sends, letting a caller spoof
+        // who gets emailed).
+        const eventCandidateId = Number(event.candidateId);
+        if (!Number.isInteger(eventCandidateId) || eventCandidateId <= 0) {
+            return { ok: false, error: "Candidate not found" };
+        }
+        const [candidate] = await db
+            .select({ id: candidates.id, name: candidates.name, email: candidates.email })
+            .from(candidates)
+            .where(and(eq(candidates.id, eventCandidateId), eq(candidates.organization, org.orgId), isNull(candidates.deleted_at)))
+            .limit(1);
 
-            if (!candidate) {
-                console.warn("[trigger-action] Candidate not found or wrong org", context.candidate.id);
-                return { ok: false, error: "Candidate not found" };
-            }
+        if (!candidate) {
+            console.warn("[trigger-action] Candidate not found or wrong org", event.candidateId);
+            return { ok: false, error: "Candidate not found" };
         }
 
         // ── 3a. Verify event.candidateId agrees with the context candidate ───
@@ -183,7 +190,8 @@ export async function fire_public_trigger_action(
         const atsContext: ATSContext = {
             organization_id: org.orgId,
             user_id: "system", // no user on public pages
-            candidate: context.candidate,
+            // DB row only — never the caller's candidate fields.
+            candidate: { id: candidate.id, name: candidate.name, email: candidate.email },
             job: job,
             settings: context.settings,
         };

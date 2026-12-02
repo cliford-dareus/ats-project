@@ -13,7 +13,6 @@ import {
     Briefcase,
     Calendar,
     CheckCircle,
-    CheckCircle2,
     ChevronDown,
     ChevronLeft,
     ChevronRight,
@@ -47,8 +46,11 @@ import { cn } from "@/lib/utils";
 import { update_application_stage_action } from "@/server/actions/application_actions";
 import { get_stage_by_name_for_job_action } from "@/server/actions/stage_actions";
 import { update_candidate_action } from "@/server/actions/candidates-actions";
+import { rejection_email_message } from "@/lib/rejection-email";
 import { create_note } from "@/server/queries/mongo/note";
 import { useHasPermission } from "@/lib/use-permission";
+import Link from "next/link";
+import CanContactToggle from "@/components/can-contact-toggle";
 
 const REJECTION_REASONS = [
     "Not qualified",
@@ -70,6 +72,7 @@ const ApplicationPreview = ({ data, applications }: Props) => {
     const canEditCandidate = hasPermission("candidate:edit");
     const [currentApplication, setCurrentApplication] =
         React.useState<ApplicationResponseType | null>(null);
+    const [rejectMessage, setRejectMessage] = React.useState<string | null>(null);
     const router = useRouter();
 
     useEffect(() => {
@@ -130,12 +133,13 @@ const ApplicationPreview = ({ data, applications }: Props) => {
     const handleReject = async (reason: string) => {
         try {
             if (!currentApplication) return;
+            setRejectMessage(null);
             const result = await update_candidate_action({
                 id: currentApplication.candidate_id,
                 status: "REJECTED",
             });
             if (result && typeof result === "object" && "error" in result && result.error) {
-                alert((result as { message?: string }).message ?? "Failed to reject the candidate");
+                setRejectMessage((result as { message?: string }).message ?? "Failed to reject the candidate");
                 return;
             }
             await create_note({
@@ -146,9 +150,16 @@ const ApplicationPreview = ({ data, applications }: Props) => {
                 type: "NEGATIVE",
                 mentions: [],
             });
+            const emailMessage = rejection_email_message(result);
+            setRejectMessage(
+                emailMessage
+                    ? `Candidate rejected: ${reason}. ${emailMessage}.`
+                    : `Candidate rejected: ${reason}`,
+            );
             router.refresh();
         } catch (error) {
             console.error(error);
+            setRejectMessage("Failed to reject the candidate");
         }
     };
 
@@ -195,6 +206,12 @@ const ApplicationPreview = ({ data, applications }: Props) => {
                     </Button>
                 </div>
             </div>
+
+            {rejectMessage && (
+                <p className="mx-4 mt-3 text-xs rounded-xl px-3 py-2 border text-foreground bg-muted border-border">
+                    {rejectMessage}
+                </p>
+            )}
 
             <div className="px-4">
                 <div className="flex-1 overflow-y-auto space-y-4">
@@ -386,37 +403,46 @@ const ApplicationPreview = ({ data, applications }: Props) => {
                             here. The resume is reachable from the detail page
                             via /api/candidates/[id]/resume. */}
 
-                        {/* L-6: renders the real can_contact value instead of
-                            an unconditional checkmark; the Mail icon is a
-                            real mailto: to the candidate's email. */}
-                        <div className="flex items-center gap-4 group">
-                            <div className="w-8 h-8 rounded-lg bg-background/5 flex items-center justify-center text-foreground/30 group-hover:text-primary transition-colors">
-                                {currentApplication?.can_contact ? (
-                                    <CheckCircle2 size={16} />
-                                ) : (
-                                    <XCircle size={16} />
-                                )}
-                            </div>
-                            <div className="flex-1">
-                                <p className="text-[10px] font-bold text-foreground/30 uppercase tracking-widest">
-                                    CAN CONTACT
-                                </p>
-                                <p className="text-xs font-bold mt-1">
-                                    {currentApplication?.can_contact ? "Yes" : "No"}
-                                </p>
-                            </div>
-                            {currentApplication?.candidate_email && (
-                                <div className="flex gap-2">
-                                    <a
-                                        href={`mailto:${currentApplication.candidate_email}`}
-                                        aria-label={`Email ${currentApplication.candidate_name}`}
-                                        className="p-2 hover:bg-primary/5 rounded-lg transition-colors text-foreground/30"
-                                    >
-                                        <Mail size={16} />
-                                    </a>
+                        {/* Real can_contact state with a working toggle;
+                            the message action opens in-app compose
+                            (tracked email) and is disabled while
+                            do-not-contact is set. */}
+                        {currentApplication && (
+                            <div className="flex items-start gap-4 group">
+                                <div className="flex-1">
+                                    <CanContactToggle
+                                        key={currentApplication.id}
+                                        applicationId={currentApplication.id}
+                                        initialCanContact={currentApplication.can_contact}
+                                        candidateName={currentApplication.candidate_name}
+                                        onChange={(canContact) =>
+                                            setCurrentApplication((prev) =>
+                                                prev ? { ...prev, can_contact: canContact } : prev,
+                                            )
+                                        }
+                                    />
                                 </div>
-                            )}
-                        </div>
+                                <div className="flex gap-2">
+                                    {currentApplication.can_contact ? (
+                                        <Link
+                                            href={`/communication?compose=${currentApplication.candidate_id}`}
+                                            aria-label={`Message ${currentApplication.candidate_name}`}
+                                            className="p-2 hover:bg-primary/5 rounded-lg transition-colors text-foreground/30"
+                                        >
+                                            <Mail size={16} />
+                                        </Link>
+                                    ) : (
+                                        <span
+                                            aria-disabled="true"
+                                            title="Do not contact is set for this application"
+                                            className="p-2 rounded-lg text-foreground/30 opacity-50 cursor-not-allowed"
+                                        >
+                                            <Mail size={16} />
+                                        </span>
+                                    )}
+                                </div>
+                            </div>
+                        )}
                     </div>
 
                     {/* Internal Notes & Comments */}

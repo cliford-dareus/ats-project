@@ -12,13 +12,15 @@
 //    caller-supplied candidate/application id is ever trusted.
 //  - Missing, revoked, expired, and trashed-candidate tokens all return
 //    the SAME null — the caller can never tell them apart.
-//  - Only one live token exists per candidate: creating a token revokes
-//    all prior non-expired, non-revoked tokens for that candidate.
+//  - Only one live token exists per candidate: a new token revokes
+//    prior ones only AFTER its email send succeeds (revoke-on-
+//    success), so a failed resend never strands the candidate with
+//    no working link; a failed send deletes the new token instead.
 //  - Portal data never includes internal notes, feedback, scorecards,
 //    salary/referral fields, or other candidates.
 
 import { createHash, randomBytes } from "node:crypto";
-import { and, asc, desc, eq, gt, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, ne } from "drizzle-orm";
 import { db } from "@/drizzle/db";
 import {
     applications,
@@ -31,7 +33,7 @@ import {
     stages,
 } from "@/drizzle/schema";
 import { ROOT_DOMAIN } from "@/lib/marketing";
-import { get_org_profile, send_org_email } from "@/server/email/org-mailer";
+import { get_org_profile, render_org_template, send_org_email } from "@/server/email/org-mailer";
 
 // ── Token format ──────────────────────────────────────────────────────────
 
@@ -63,10 +65,12 @@ export function build_portal_url(subdomain: string, token: string): string {
 }
 
 /**
- * Create a fresh portal token for a candidate, revoking any prior live
- * tokens first so only one link works at a time. Returns the RAW token
- * (emailed once by the caller) and its expiry — the raw value is never
- * persisted. Throws when the candidate does not exist or is trashed.
+ * Insert a fresh portal token WITHOUT revoking priors. Callers email
+ * the link first, then revoke priors on success (or delete the new
+ * token on failure) — see create_token_and_email_link. Returns the
+ * RAW token (emailed once by the caller) and its expiry — the raw
+ * value is never persisted. Throws when the candidate does not exist
+ * or is trashed.
  */
 export async function create_portal_token(
     candidateId: number,
@@ -82,19 +86,6 @@ export async function create_portal_token(
 
     const token = randomBytes(32).toString("hex");
     const expiresAt = new Date(Date.now() + PORTAL_TOKEN_TTL_MS);
-    const now = new Date();
-
-    // Revoke prior live tokens first (non-expired, non-revoked).
-    await db
-        .update(candidate_portal_tokens)
-        .set({ revoked_at: now })
-        .where(
-            and(
-                eq(candidate_portal_tokens.candidate_id, candidateId),
-                isNull(candidate_portal_tokens.revoked_at),
-                gt(candidate_portal_tokens.expires_at, now),
-            ),
-        );
 
     // Store ONLY the hash — the raw token never touches the DB.
     await db.insert(candidate_portal_tokens).values({
@@ -104,6 +95,29 @@ export async function create_portal_token(
     });
 
     return { token, expiresAt };
+}
+
+/** Revoke every live token for a candidate except the given raw token. */
+async function revoke_prior_portal_tokens(candidateId: number, keepToken: string): Promise<void> {
+    const now = new Date();
+    await db
+        .update(candidate_portal_tokens)
+        .set({ revoked_at: now })
+        .where(
+            and(
+                eq(candidate_portal_tokens.candidate_id, candidateId),
+                isNull(candidate_portal_tokens.revoked_at),
+                gt(candidate_portal_tokens.expires_at, now),
+                ne(candidate_portal_tokens.token_hash, hash_portal_token(keepToken)),
+            ),
+        );
+}
+
+/** Delete a just-created token whose email send failed. */
+async function delete_portal_token(token: string): Promise<void> {
+    await db
+        .delete(candidate_portal_tokens)
+        .where(eq(candidate_portal_tokens.token_hash, hash_portal_token(token)));
 }
 
 // ── Portal data ───────────────────────────────────────────────────────────
@@ -296,12 +310,10 @@ export async function get_portal_data_by_token(token: string): Promise<PortalDat
 }
 
 // ── Emailing portal links ─────────────────────────────────────────────────
-// All portal mail goes through send_org_email — the always-available path
-// (org Resend key → platform RESEND_API_KEY), NOT the plugin trigger path:
-// the Resend confirmation integration only fires from the BullMQ worker
-// when the org installed + authenticated Resend, and it never receives the
-// candidate's email from the apply flow today, so it cannot send. See
-// send_application_confirmation_with_portal_link below.
+// All portal mail goes through send_org_email (org Resend key →
+// platform RESEND_API_KEY). There is no plugin confirmation path:
+// the direct sends below are the single sender for portal and
+// confirmation mail.
 
 type PortalLinkMailInput = {
     candidateId: number;
@@ -310,44 +322,73 @@ type PortalLinkMailInput = {
     orgId: string;
     orgName: string;
     subdomain: string;
-    subject: string;
-    intro: string;
+    applicationId?: number;
 };
 
-/** Create a fresh token and email its link. Never throws — returns failure. */
+/**
+ * Create a fresh token and email its link (portal_link template).
+ * Revoke-on-success: prior tokens are revoked only after the send
+ * succeeds; on failure the new token is deleted so the candidate's
+ * existing link keeps working. Never throws — returns failure.
+ */
 async function create_token_and_email_link(input: PortalLinkMailInput): Promise<{
     success: boolean;
     error?: string;
 }> {
+    let token: string | undefined;
     try {
-        const { token, expiresAt } = await create_portal_token(input.candidateId);
+        const created = await create_portal_token(input.candidateId);
+        token = created.token;
         const portalUrl = build_portal_url(input.subdomain, token);
+        const expiresLabel = created.expiresAt.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+
+        let subject = "Track your application";
+        let text = [
+            `Hi ${input.candidateName},`,
+            "",
+            "Here is your personal link to track your application status and upcoming interviews.",
+            "",
+            "Track your application here:",
+            portalUrl,
+            "",
+            `This link is personal to you — please don't share it. It expires on ${expiresLabel}. You can request a fresh link any time from the careers page.`,
+            "",
+            "Best regards,",
+            `The ${input.orgName} Talent Team`,
+        ].join("\n");
+        try {
+            const rendered = await render_org_template(input.orgId, "portal_link", {
+                candidateName: input.candidateName,
+                companyName: input.orgName,
+                portalUrl,
+                portalExpiresAt: expiresLabel,
+            });
+            subject = rendered.subject;
+            text = rendered.text;
+        } catch (renderError) {
+            console.warn("[portal] portal_link template render failed, using fallback text", renderError);
+        }
+
         const result = await send_org_email({
             orgId: input.orgId,
             to: input.candidateEmail,
             toName: input.candidateName,
-            subject: input.subject,
-            text: [
-                `Hi ${input.candidateName},`,
-                "",
-                input.intro,
-                "",
-                `Track your application here:`,
-                portalUrl,
-                "",
-                `This link is personal to you — please don't share it. It expires on ${expiresAt.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}. You can request a fresh link any time from the careers page.`,
-                "",
-                `Best regards,`,
-                `The ${input.orgName} Talent Team`,
-            ].join("\n"),
+            subject,
+            text,
             type: "other",
+            templateId: "portal_link",
             candidateId: input.candidateId,
+            threadCandidateId: input.candidateId,
+            applicationId: input.applicationId,
         });
         if (!result.success) {
+            await delete_portal_token(token).catch(() => undefined);
             return { success: false, error: result.error ?? "Failed to send email" };
         }
+        await revoke_prior_portal_tokens(input.candidateId, token);
         return { success: true };
     } catch (err) {
+        if (token) await delete_portal_token(token).catch(() => undefined);
         // Never leak the token or the email address in the error.
         console.warn("[portal] Failed to send portal link", (err as Error).message);
         return { success: false, error: "Failed to send portal link" };
@@ -362,6 +403,7 @@ async function create_token_and_email_link(input: PortalLinkMailInput): Promise<
 export async function send_portal_link_for_candidate(
     candidateId: number,
     orgId: string,
+    applicationId?: number,
 ): Promise<{ success: boolean; error?: string }> {
     const [candidate] = await db
         .select({
@@ -394,8 +436,7 @@ export async function send_portal_link_for_candidate(
         orgId,
         orgName: org?.name ?? "Talent Team",
         subdomain: org?.subdomain ?? candidate.subdomain,
-        subject: "Track your application",
-        intro: "Here is your personal link to track your application status and upcoming interviews.",
+        applicationId,
     });
 }
 
@@ -449,8 +490,7 @@ export async function request_portal_link_by_email(
             orgId: org.orgId,
             orgName: org.orgName,
             subdomain: org.subdomain,
-            subject: "Track your application",
-            intro: "Here is your personal link to track your application status and upcoming interviews.",
+            applicationId: liveApp.id,
         });
         return { success: true };
     } catch (err) {
@@ -461,28 +501,15 @@ export async function request_portal_link_by_email(
 }
 
 // ── Apply-time confirmation ──────────────────────────────────────────────
-// WHY THIS PATH (path (b) in the portal contract):
-//  - create_application_action does NOT dispatch `candidate_applied`. The
-//    public apply form fires fire_public_trigger_action fire-and-forget
-//    from the browser after a successful apply; the BullMQ worker then
-//    dispatches the Resend ApplicationConfirmationIntegration.
-//  - That plugin path is NOT live for confirmations today: the form's
-//    trigger context carries only { id, cv_path } for the candidate — no
-//    email — so the integration returns { success: false, error: "No
-//    candidate email in context" } and sends nothing. It also needs a
-//    running worker + Redis and a per-org installed + authenticated
-//    Resend plugin. Verified in code (apply-form.tsx, trigger-actions.ts,
-//    plugins/providers/resend.ts, worker/index.ts).
-//  - So the confirmation is sent here, directly in the apply flow via
-//    send_org_email — the always-available path (org key → platform key),
-//    with the portal link included. Best-effort: a mail failure must
-//    never fail the application.
-//  - NO DOUBLE SEND: the plugin path cannot send today (it fails before
-//    sending for lack of an email), so exactly one confirmation goes out.
-//    If the plugin path is ever fixed to carry the candidate email, the
-//    resend-application-confirmation integration must be disabled (or
-//    taught to skip when this direct send ran) before that ships —
-//    otherwise candidates would get two confirmations.
+// This is the SINGLE confirmation sender. The public apply form fires
+// fire_public_trigger_action after a successful apply, and the trigger
+// context now carries the DB-resolved candidate — but there is no
+// plugin confirmation integration to double-send with (it was removed
+// for exactly that reason). The confirmation runs here, directly in
+// the apply flow via send_org_email, rendering the org's
+// application_submitted template (which carries {{portalUrl}}).
+// Best-effort: a mail failure never fails the application. The token
+// follows revoke-on-success.
 
 export async function send_application_confirmation_with_portal_link(input: {
     candidateId: number;
@@ -490,6 +517,7 @@ export async function send_application_confirmation_with_portal_link(input: {
     jobTitle: string;
     applicationId: number;
 }): Promise<{ success: boolean; error?: string }> {
+    let token: string | undefined;
     try {
         const [org] = await db
             .select({ orgId: organization.clerk_id, orgName: organization.name })
@@ -513,40 +541,68 @@ export async function send_application_confirmation_with_portal_link(input: {
             return { success: false, error: "Candidate not found" };
         }
 
-        const { token, expiresAt } = await create_portal_token(candidate.id);
+        const created = await create_portal_token(candidate.id);
+        token = created.token;
         const portalUrl = build_portal_url(input.subdomain, token);
+        const expiresLabel = created.expiresAt.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+
+        let subject = `We received your application for ${input.jobTitle}`;
+        let text = [
+            `Hi ${candidate.name},`,
+            "",
+            `Thank you for applying for the ${input.jobTitle} role at ${org.orgName}. We've received your application and our team will review it shortly.`,
+            "",
+            `Your application reference: #${input.applicationId}`,
+            "",
+            `Track your application — including your current stage and upcoming interviews — here:`,
+            portalUrl,
+            "",
+            `This link is personal to you — please don't share it. It expires on ${expiresLabel}. You can request a fresh link any time from the careers page.`,
+            "",
+            `We typically respond within 5–7 business days.`,
+            "",
+            `Best regards,`,
+            `The ${org.orgName} Talent Team`,
+        ].join("\n");
+        try {
+            const rendered = await render_org_template(org.orgId, "application_submitted", {
+                candidateName: candidate.name,
+                jobTitle: input.jobTitle,
+                companyName: org.orgName,
+                portalUrl,
+            });
+            subject = rendered.subject;
+            text = [
+                rendered.text,
+                "",
+                `Your application reference: #${input.applicationId}`,
+                "",
+                `This link is personal to you — please don't share it. It expires on ${expiresLabel}. You can request a fresh link any time from the careers page.`,
+            ].join("\n");
+        } catch (renderError) {
+            console.warn("[portal] application_submitted render failed, using fallback text", renderError);
+        }
 
         const result = await send_org_email({
             orgId: org.orgId,
             to: candidate.email,
             toName: candidate.name,
-            subject: `We received your application for ${input.jobTitle}`,
-            text: [
-                `Hi ${candidate.name},`,
-                "",
-                `Thank you for applying for the ${input.jobTitle} role at ${org.orgName}. We've received your application and our team will review it shortly.`,
-                "",
-                `Your application reference: #${input.applicationId}`,
-                "",
-                `Track your application — including your current stage and upcoming interviews — here:`,
-                portalUrl,
-                "",
-                `This link is personal to you — please don't share it. It expires on ${expiresAt.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}. You can request a fresh link any time from the careers page.`,
-                "",
-                `We typically respond within 5–7 business days.`,
-                "",
-                `Best regards,`,
-                `The ${org.orgName} Talent Team`,
-            ].join("\n"),
+            subject,
+            text,
             type: "application_confirmation",
             candidateId: candidate.id,
+            threadCandidateId: candidate.id,
+            applicationId: input.applicationId,
             templateId: "application_submitted",
         });
         if (!result.success) {
+            await delete_portal_token(token).catch(() => undefined);
             return { success: false, error: result.error ?? "Failed to send email" };
         }
+        await revoke_prior_portal_tokens(candidate.id, token);
         return { success: true };
     } catch (err) {
+        if (token) await delete_portal_token(token).catch(() => undefined);
         console.warn("[portal] Failed to send application confirmation", (err as Error).message);
         return { success: false, error: "Failed to send confirmation email" };
     }

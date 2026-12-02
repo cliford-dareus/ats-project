@@ -11,23 +11,47 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
+import { cn } from "@/lib/utils";
 import Link from "next/link";
+import { usePathname, useSearchParams } from "next/navigation";
 
 /**
  * Secondary sidebar panel for Communication (used by AppSidebar).
- * View switching lives on the page; this panel is informational + quick actions.
+ * The section cards are real links into the page's tabs.
  */
 const CommunicationSidebarStatic = () => {
+    const pathname = usePathname();
+    const searchParams = useSearchParams();
+    const onCommunication = pathname.startsWith("/communication");
+    const activeTab = searchParams.get("tab") === "templates" ? "templates" : "inbox";
+
+    const sections = [
+        {
+            id: "inbox" as const,
+            label: "Inbox",
+            description: "Sent emails and internal notes for this organization",
+            icon: Inbox,
+            href: "/communication?tab=inbox",
+        },
+        {
+            id: "templates" as const,
+            label: "Templates",
+            description: "Reusable messages for invites, rejections, follow-ups",
+            icon: FileText,
+            href: "/communication?tab=templates",
+        },
+    ];
+
     const tips = [
         {
             icon: Mail,
-            title: "Manual send",
-            text: "Compose from the inbox and optionally start from a template.",
+            title: "Outbound only",
+            text: "This inbox shows email you send. Candidate replies arrive in your own mailbox via reply-to.",
         },
         {
             icon: MailOpen,
             title: "Placeholders",
-            text: "Use {{candidateName}}, {{jobTitle}}, {{companyName}} in templates.",
+            text: "Use {{candidateName}}, {{jobTitle}}, and {{companyName}} in templates — they are filled in when the email is sent.",
         },
         {
             icon: AlertCircle,
@@ -40,7 +64,7 @@ const CommunicationSidebarStatic = () => {
         <div className="p-4 flex flex-col h-full space-y-6 overflow-y-auto">
             <div className="space-y-2">
                 <Button className="w-full" asChild>
-                    <Link href="/communication">
+                    <Link href="/communication?tab=inbox">
                         <Plus size={16} className="mr-2" />
                         Open Communication
                     </Link>
@@ -54,24 +78,31 @@ const CommunicationSidebarStatic = () => {
                     <Inbox size={16} className="text-muted-foreground" />
                     <span className="text-sm font-medium">Sections</span>
                 </div>
-                <div className="rounded-xl border p-3 space-y-1">
-                    <div className="flex items-center gap-2 text-sm font-medium">
-                        <Inbox size={14} />
-                        Inbox
-                    </div>
-                    <p className="text-xs text-muted-foreground ml-6">
-                        Sent & logged emails for this organization
-                    </p>
-                </div>
-                <div className="rounded-xl border p-3 space-y-1">
-                    <div className="flex items-center gap-2 text-sm font-medium">
-                        <FileText size={14} />
-                        Templates
-                    </div>
-                    <p className="text-xs text-muted-foreground ml-6">
-                        Reusable messages for invites, rejections, follow-ups
-                    </p>
-                </div>
+                {sections.map((section) => {
+                    const Icon = section.icon;
+                    const active = onCommunication && activeTab === section.id;
+                    return (
+                        <Link
+                            key={section.id}
+                            href={section.href}
+                            aria-current={active ? "page" : undefined}
+                            className={cn(
+                                "block rounded-xl border p-3 space-y-1 transition-colors",
+                                active
+                                    ? "bg-primary/10 border-primary/20 text-primary"
+                                    : "hover:bg-muted",
+                            )}
+                        >
+                            <div className="flex items-center gap-2 text-sm font-medium">
+                                <Icon size={14} />
+                                {section.label}
+                            </div>
+                            <p className="text-xs text-muted-foreground ml-6">
+                                {section.description}
+                            </p>
+                        </Link>
+                    );
+                })}
             </div>
 
             <Separator />

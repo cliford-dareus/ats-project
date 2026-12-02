@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
     DropdownMenu,
@@ -52,6 +53,7 @@ import {
 import JobQuickViewCard from "@/components/job-quick-view-card";
 import { update_application_stage_action } from "@/server/actions/application_actions";
 import { update_candidate_action } from "@/server/actions/candidates-actions";
+import { bulk_rejection_email_message } from "@/lib/rejection-email";
 import { create_note } from "@/server/queries/mongo/note";
 import { useHasPermission } from "@/lib/use-permission";
 import { get_candidate_details } from "@/server/queries/mongo/candidate-details";
@@ -96,6 +98,7 @@ const JobCandidate = ({ job, stages }: Props) => {
     const [selectedCandidates, setSelectedCandidates] = useState<number[]>([]);
     const [selectedApplications, setSelectedApplications] = useState<ApplicationType>();
     const [isBulkBusy, setIsBulkBusy] = useState(false);
+    const [bulkNotice, setBulkNotice] = useState<string | null>(null);
     const [applicationSummary, setApplicationSummary] =
         useState<ApplicationSummaryType>({
             candidate_id: 0,
@@ -174,14 +177,22 @@ const JobCandidate = ({ job, stages }: Props) => {
     const bulkReject = async (reason: string) => {
         if (selectedCandidates.length === 0) return;
         setIsBulkBusy(true);
+        setBulkNotice(null);
+        const emailCounts = { emailed: 0, email_failed: 0, email_skipped: 0 };
         try {
             for (const applicationId of selectedCandidates) {
                 const application = applications.find((app) => app.id === applicationId);
                 if (!application) continue;
-                await update_candidate_action({
+                const result = await update_candidate_action({
                     id: application.candidate.id,
                     status: "REJECTED",
                 });
+                if (result && typeof result === "object" && !("error" in result && result.error)) {
+                    const counts = result as { emailed?: number; email_failed?: number; email_skipped?: number };
+                    emailCounts.emailed += counts.emailed ?? 0;
+                    emailCounts.email_failed += counts.email_failed ?? 0;
+                    emailCounts.email_skipped += counts.email_skipped ?? 0;
+                }
                 await create_note({
                     text: `Rejected: ${reason}`,
                     note_id: `candidate_${application.candidate.id}`,
@@ -191,6 +202,12 @@ const JobCandidate = ({ job, stages }: Props) => {
                     mentions: [],
                 });
             }
+            const emailMessage = bulk_rejection_email_message(emailCounts);
+            setBulkNotice(
+                emailMessage
+                    ? `Rejected ${selectedCandidates.length} candidate${selectedCandidates.length === 1 ? "" : "s"}: ${reason}. ${emailMessage}.`
+                    : `Rejected ${selectedCandidates.length} candidate${selectedCandidates.length === 1 ? "" : "s"}: ${reason}.`,
+            );
             setSelectedCandidates([]);
             router.refresh();
         } catch (error) {
@@ -251,21 +268,27 @@ const JobCandidate = ({ job, stages }: Props) => {
             </span>
 
             <span className="ml-4">
-                <a
-                    href={`mailto:${application.candidate.email}`}
+                <Link
+                    href={`/communication?compose=${application.candidate.id}`}
                     onClick={(e) => e.stopPropagation()}
-                    aria-label={`Email ${application.candidate.name}`}
+                    aria-label={`Message ${application.candidate.name}`}
                 >
                     <LucideMail
                         size={16}
                         className="text-foreground/20 group-hover:text-primary transition-colors"
                     />
-                </a>
+                </Link>
             </span>
         </div>
     );
 
     // B20-1: bulk-action bar for the selection.
+    const bulkNoticeBar = bulkNotice && (
+        <p className="p-3 mb-3 text-xs rounded-2xl border text-foreground bg-muted border-border">
+            {bulkNotice}
+        </p>
+    );
+
     const bulkBar = selectedCandidates.length > 0 && (
         <div className="p-3 mb-3 bg-card rounded-2xl border border-foreground/5 shadow-sm flex items-center gap-3">
             <span className="text-xs font-bold text-muted-foreground">
@@ -365,6 +388,7 @@ const JobCandidate = ({ job, stages }: Props) => {
 
                     {/* All Applications */}
                     <TabsContent value="all">
+                        {bulkNoticeBar}
                         {bulkBar}
                         <div className="bg-card rounded-2xl border border-foreground/5 shadow-sm overflow-hidden flex flex-col">
                             <div className="p-4 border-b border-foreground/5 flex items-center gap-3">
@@ -435,13 +459,14 @@ const JobCandidate = ({ job, stages }: Props) => {
                                         </div>
                                     </div>
                                     <div className="flex items-center gap-3">
-                                        <a
-                                            href={`mailto:${selectedApplications.candidate.email}`}
+                                        <Link
+                                            href={`/communication?compose=${selectedApplications.candidate.id}`}
                                             aria-label={`Message ${selectedApplications.candidate.name}`}
                                             className="px-4 !py-2 border border-border rounded-lg text-[10px] uppercase tracking-widest font-bold text-muted-foreground hover:bg-muted transition-all flex items-center gap-2"
                                         >
                                             <MessageSquare size={14} />
-                                        </a>
+                                            Message
+                                        </Link>
 
                                         {canMove && (
                                         <DropdownMenu>

@@ -1,129 +1,26 @@
-// Provider: Resend  ·  1 live integration
+// Provider: Resend  ·  email delivery configuration (no integrations)
 //
-// Integrations:
-//   1. application-confirmation   candidate_applied       → confirm receipt to candidate
-//
-// Stage-transition, interview-reminder, offer-letter and score-report
-// emails are NOT implemented — no integration sends them, and the
-// config UI's contact-email / offer-URL fields are stored but unused
-// by any integration today. Do not re-add the "5 integrations" claims
-// until those integrations actually exist.
+// Resend is Applico's email transport, not an automation integration:
+// every product email is sent by send_org_email
+// (src/server/email/org-mailer.ts), which reads this plugin's stored
+// config (API key, From address, company name, recruiter / hiring
+// manager contact emails) server-side. The former plugin
+// application-confirmation integration was removed: the apply
+// flow sends the single application confirmation directly (with the
+// portal link), and a plugin confirmation on candidate_applied would
+// double-send now that trigger contexts carry DB-resolved candidate
+// data. This provider therefore exposes no integrations — it owns
+// config + authentication (key verification) + domain listing only.
 
-import ApplicationConfirmationTemplate from "@/emails/application_submitted_template";
-import { createElement } from "react";
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Integration 1 — Application Confirmation
-// Fires on: candidate_applied
-// Sends:    confirmation email to candidate
-// ─────────────────────────────────────────────────────────────────────────────
-class ApplicationConfirmationIntegration implements ATSIntegration {
-    readonly id = "resend-application-confirmation";
-    readonly name = "Application Confirmation";
-    readonly icon = "📨";
-    readonly description = "Sends a branded confirmation email to the candidate immediately after they apply.";
-    readonly latency = "realtime" as const;
-    readonly to = "candidate";
-
-    constructor(
-        readonly providerId: string,
-        private readonly apiKey: string,
-        private readonly fromAddress: string,
-        private readonly companyName: string,
-    ) { }
-
-    getSupportedTriggers(): SmartTrigger[] {
-        return [{
-            id: "resend-on-apply",
-            name: "Confirm Application Receipt",
-            description: "Email candidate when they submit an application.",
-            on: ["candidate_applied"],
-        }];
-    }
-
-    async execute(event: TriggerEvent, context: ATSContext): Promise<ATSIntegrationResult> {
-        if (event.type !== "candidate_applied") return { success: false, error: "Unsupported event" };
-
-        const candidate = context.candidate;
-        const job = context.job;
-
-        if (!candidate?.email) return { success: false, error: "No candidate email in context" };
-
-        // const html = baseLayout(`
-        //     <div class="header"><h1>${this.companyName}</h1></div>
-        //     <div class="body">
-        //         <p>Hi ${candidate.name.split(" ")[0]},</p>
-        //         <p>Thank you for applying${job ? ` for the <strong>${job.title}</strong> position` : ""}. We've received your application and our team will review it shortly.</p>
-        //         <div class="card">
-        //         <div class="label">Application</div>
-        //         <div class="value">${job?.title ?? "Open Position"}</div>
-        //         ${job?.department ? `<div style="margin-top:8px"><div class="label">Department</div><div class="value">${job.department}</div></div>` : ""}
-        //         <div style="margin-top:8px"><div class="label">Submitted</div><div class="value">${new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}</div></div>
-        //         </div>
-        //         <p>We review applications on a rolling basis and will be in touch within 5–7 business days.</p>
-        //             <p>Best,<br/><strong>The ${this.companyName} Talent Team</strong></p>
-        //         </div>
-        //         <div class="footer"><p>© ${new Date().getFullYear()} ${this.companyName}. You're receiving this because you applied for a role.</p></div>
-        //         `, "#111");
-
-        const applicationSubmittedProps = {
-            candidateName: candidate.name ?? "there",
-            jobTitle: job?.job_name ?? "open",
-            companyName: job?.job_subdomain,
-            companyLogoUrl: "",
-            // Reference number from the trigger context when the apply flow
-            // provided one (the template renders it only when present).
-            applicationId: context.settings.applicationId != null ? String(context.settings.applicationId) : undefined,
-            expectedResponseTime: "",    // e.g. "within 7-10 business days"
-            senderName: "",
-            senderTitle: ""
-        };
-
-        // NOTE: never log the API key — it used to be interpolated here in full.
-        console.log(`[Registry] Processing integration ${this.id} for provider ${this.providerId} with event ${event.type}`);
-
-        // Props go to the template element — render()'s second argument is
-        // render options, not component props.
-        const html = await render(createElement(ApplicationConfirmationTemplate, applicationSubmittedProps))
-
-        const { id } = await sendEmail({
-            apiKey: this.apiKey,
-            from: `${this.companyName} Recruiting <${this.fromAddress}>`,
-            to: candidate.email,
-            subject: `We received your application${job ? ` for ${job.job_name}` : ""} ✓`,
-            html,
-            tags: [
-                { name: "event", value: "candidate_applied" },
-                { name: "org", value: context.organization_id },
-                { name: "candidate", value: candidate.name! },
-            ],
-        });
-
-        console.log(`[Registry] Sent email ${id} to ${candidate.email} with event ${event.type}`);
-        return {
-            success: true,
-            data: { emailId: id, sentTo: candidate.email },
-            metadata: { integration: this.id, candidateId: String(candidate.id) },
-        };
-    }
-};
-
-// ─────────────────────────────────────────────────────────────────────────────
-// ResendProvider — owns the single application-confirmation integration.
-// (Stage-transition / interview-reminder / offer-letter / score-report
-// integrations do not exist — see the file header.)
-// ─────────────────────────────────────────────────────────────────────────────
 import { ATSIntegration, ATSPluginProvider } from "@/lib/plugin-interfaces";
 import { pluginRegistry } from "@/lib/plugin-registry";
-import { sendEmail } from "@/lib/resend";
 import { verifyResend } from "@/server/actions/stage_actions";
-import { ATSContext, ATSIntegrationResult, InstalledPlugin, PluginAuthState, PluginCapability, SmartTrigger, TriggerEvent } from "@/types";
-import { render } from "@react-email/components";
+import { InstalledPlugin, PluginAuthState, PluginCapability } from "@/types";
 
 export class ResendProvider implements ATSPluginProvider {
     readonly id = "resend";
     readonly name = "Resend";
-    readonly description = "Sends a branded confirmation email when a candidate applies.";
+    readonly description = "Email delivery: sending domain, From identity, and staff contact emails for Applico mail.";
     readonly capabilities: PluginCapability[] = ["communication"];
     readonly providerColor = "#000000";
 
@@ -194,13 +91,10 @@ export class ResendProvider implements ATSPluginProvider {
     }
 
     getIntegrations(): ATSIntegration[] {
-        return [
-            new ApplicationConfirmationIntegration(
-                this.id, this.apiKey, this.fromAddress, this.companyName,
-            ),
-            // Stage-transition / interview-reminder / offer-letter /
-            // score-report integrations do not exist yet (see file header).
-        ];
+        // No integrations: Resend is the transport behind send_org_email
+        // (see file header). Application confirmations are sent by the
+        // apply flow directly, exactly once.
+        return [];
     }
 };
 

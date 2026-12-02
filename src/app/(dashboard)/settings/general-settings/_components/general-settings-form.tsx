@@ -48,9 +48,11 @@ const FONT_OPTIONS = [
 type Props = {
     initial: GeneralSettingsInput;
     rootDomain?: string;
+    /** Whether the current user may edit org settings (org:admin or settings:manage). */
+    canManage?: boolean;
 };
 
-const GeneralSettingsForm = ({ initial, rootDomain = "aplico.online" }: Props) => {
+const GeneralSettingsForm = ({ initial, rootDomain = "aplico.online", canManage = true }: Props) => {
     const [pending, startTransition] = useTransition();
     const [message, setMessage] = useState<{ type: "ok" | "err"; text: string } | null>(
         null
@@ -77,6 +79,7 @@ const GeneralSettingsForm = ({ initial, rootDomain = "aplico.online" }: Props) =
         COLOR_PRESETS.find((c) => c.value === primaryColor)?.swatch ?? "#7c3aed";
 
     const onSubmit = (values: GeneralSettingsInput) => {
+        if (!canManage) return;
         setMessage(null);
         startTransition(async () => {
             try {
@@ -107,7 +110,7 @@ const GeneralSettingsForm = ({ initial, rootDomain = "aplico.online" }: Props) =
                 <Button
                     type="submit"
                     form="general-settings-form"
-                    disabled={pending || !form.formState.isDirty}
+                    disabled={!canManage || pending || !form.formState.isDirty}
                     className="shrink-0"
                 >
                     {pending ? (
@@ -118,6 +121,12 @@ const GeneralSettingsForm = ({ initial, rootDomain = "aplico.online" }: Props) =
                     Save changes
                 </Button>
             </div>
+
+            {!canManage && (
+                <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+                    You don&apos;t have permission to edit organization settings. Ask an organization admin for the settings:manage permission — the form below is read-only.
+                </div>
+            )}
 
             {message && (
                 <div
@@ -136,6 +145,9 @@ const GeneralSettingsForm = ({ initial, rootDomain = "aplico.online" }: Props) =
                     onSubmit={form.handleSubmit(onSubmit)}
                     className="space-y-6"
                 >
+                    {/* A disabled fieldset disables every control inside
+                        (inputs, selects, swatches, save) for non-managers. */}
+                    <fieldset disabled={!canManage} className="space-y-6 min-w-0">
                     {/* Company profile */}
                     <section className="bg-card rounded-2xl border border-border shadow-sm overflow-hidden">
                         <div className="px-6 py-4 border-b border-border flex items-center gap-2">
@@ -181,6 +193,9 @@ const GeneralSettingsForm = ({ initial, rootDomain = "aplico.online" }: Props) =
                                                 className="rounded-xl bg-muted"
                                             />
                                         </FormControl>
+                                        <FormDescription className="text-xs">
+                                            Shown on your career page
+                                        </FormDescription>
                                         <FormMessage />
                                     </FormItem>
                                 )}
@@ -202,6 +217,9 @@ const GeneralSettingsForm = ({ initial, rootDomain = "aplico.online" }: Props) =
                                                 className="rounded-xl bg-muted"
                                             />
                                         </FormControl>
+                                        <FormDescription className="text-xs">
+                                            Shown on your career page
+                                        </FormDescription>
                                         <FormMessage />
                                     </FormItem>
                                 )}
@@ -225,8 +243,7 @@ const GeneralSettingsForm = ({ initial, rootDomain = "aplico.online" }: Props) =
                                             />
                                         </FormControl>
                                         <FormDescription className="text-xs">
-                                            Shown on the public career page and used as a contact
-                                            fallback.
+                                            Used as the reply-to address on candidate email and shown on your career page
                                         </FormDescription>
                                         <FormMessage />
                                     </FormItem>
@@ -333,6 +350,7 @@ const GeneralSettingsForm = ({ initial, rootDomain = "aplico.online" }: Props) =
                                         subdomain={subdomain}
                                         logoKey={logoKey}
                                         companyName={companyName}
+                                        disabled={!canManage}
                                         onUploaded={(key) =>
                                             form.setValue("logo_url", key, { shouldDirty: true })
                                         }
@@ -451,7 +469,7 @@ const GeneralSettingsForm = ({ initial, rootDomain = "aplico.online" }: Props) =
                     </section>
 
                     <div className="flex justify-end pb-8">
-                        <Button type="submit" disabled={pending || !form.formState.isDirty}>
+                        <Button type="submit" disabled={!canManage || pending || !form.formState.isDirty}>
                             {pending ? (
                                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                             ) : (
@@ -460,6 +478,7 @@ const GeneralSettingsForm = ({ initial, rootDomain = "aplico.online" }: Props) =
                             Save changes
                         </Button>
                     </div>
+                    </fieldset>
                 </form>
             </Form>
         </div>

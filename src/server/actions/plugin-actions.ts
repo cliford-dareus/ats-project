@@ -10,6 +10,8 @@ import {buildTestMessage as buildTeamsTestMessage, isTeamsWebhookUrl, postTeamsW
 import { getCalendlyCurrentUser } from "@/server/calendly";
 import { getZoomCurrentUser } from "@/server/zoom";
 import {Resend} from "resend";
+import {currentUser} from "@clerk/nextjs/server";
+import {send_org_email} from "@/server/email/org-mailer";
 import {assertJobBelongsToOrg, AuthzError, getAuthOrThrow, hasPermission, requirePermission} from "@/server/permissions";
 
 export async function getJobAutomationRules(jobId: number): Promise<AutomationRule[]> {
@@ -110,6 +112,70 @@ export async function listResendDomains(): Promise<{
             message: (err as Error).message || "Failed to load Resend domains",
         };
     }
+}
+
+/**
+ * Send a REAL test email through the org's stored Resend configuration
+ * (stored key + stored From identity, resolved by send_org_email exactly
+ * like candidate mail) to the current user's own account email, and
+ * report Resend's real result — the Resend id on success, Resend's error
+ * on failure. Requires plugin:manage. Refuses when no key is stored or
+ * Resend is deactivated: a test that silently fell back to the platform
+ * identity would prove nothing about the org's configuration.
+ */
+export async function sendResendTestEmail(): Promise<{ success: boolean; message: string }> {
+    const { orgId, userId } = await getAuthOrThrow();
+    await requirePermission("plugin:manage");
+
+    const user = await currentUser();
+    const to =
+        user?.primaryEmailAddress?.emailAddress ??
+        user?.emailAddresses?.[0]?.emailAddress;
+    if (!to) {
+        return {
+            success: false,
+            message: "Your account has no email address on file — add one to your profile, then send the test email again.",
+        };
+    }
+
+    const record = await db_get_organization_plugins_raw(orgId);
+    const stored = record.settings?.resend;
+    if (!stored?.credentials?.apiKey) {
+        return {
+            success: false,
+            message: "Connect a Resend API key first — there is no stored key to send the test email with.",
+        };
+    }
+    if (stored.active !== true) {
+        return {
+            success: false,
+            message: "Resend is deactivated for this organization — reactivate it, then send the test email.",
+        };
+    }
+
+    const result = await send_org_email({
+        orgId,
+        to,
+        subject: "Applico test email",
+        text: [
+            "This is a test email from Applico, sent through your organization's Resend configuration.",
+            "",
+            "If you received this, candidate email (application confirmations, interview invites, and automation email) can be sent from your configured From address.",
+        ].join("\n"),
+        type: "other",
+        sentBy: userId,
+    });
+
+    if (result.success) {
+        return {
+            success: true,
+            message: `Test email sent to ${to}${result.resendId ? ` (Resend id ${result.resendId})` : ""}`,
+        };
+    }
+    return {
+        success: false,
+        message: result.error ?? "Resend rejected the test email",
+    };
 }
 
 /**

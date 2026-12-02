@@ -3,17 +3,14 @@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
-import { Switch } from "@/components/ui/switch";
 import { useAuthenticateProvider, useProviderAuthState } from "@/hooks/use-plugin-registry";
-import { ATSIntegration } from "@/lib/plugin-interfaces";
 import type { OrgPluginSettings, PluginAuthState } from "@/types";
 import { pluginRegistry } from "@/lib/plugin-registry";
-import { Badge } from "@/components/ui/badge";
-import { SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConfigProps, mask_key_for_display } from "./shared/types";
 import ApiKeySection from "./shared/api-key-section";
 import { verifyResend } from "@/server/actions/stage_actions";
-import { listResendDomains } from "@/server/actions/plugin-actions";
+import { listResendDomains, sendResendTestEmail } from "@/server/actions/plugin-actions";
 
 
 const ResendConfig = ({ pluginId, onSave, settings }: ConfigProps) => {
@@ -44,17 +41,14 @@ const ResendConfig = ({ pluginId, onSave, settings }: ConfigProps) => {
     const [fieldErrors, setFieldErrors] = useState<{
         hiringManagerEmail?: string;
         recruiterEmail?: string;
-        offerSigningUrl?: string;
         fromAlias?: string;
     }>({});
-
-    const provider = pluginRegistry.getProvider(pluginId);
-    const INTERGRATIONS = provider?.getIntegrations();
-    const [enabledIntegrations, setEnabledIntegrations] = useState(
-        settings.enabledIntegrations
-    );
-
-    // console.log(INTERGRATIONS, save)
+    // Save failures render inline in this section (with the server's real
+    // message), not only in the page-level banner.
+    const [saveError, setSaveError] = useState<string | null>(null);
+    // Test-send result for the STORED configuration (separate from save errors).
+    const [testState, setTestState] = useState<{ ok: boolean; message: string } | null>(null);
+    const [testing, setTesting] = useState(false);
 
     const [config, setConfig] = useState({
         companyName: "",
@@ -62,7 +56,6 @@ const ResendConfig = ({ pluginId, onSave, settings }: ConfigProps) => {
         fromDomain: "",
         hiringManagerEmail: "",
         recruiterEmail: "",
-        offerSigningUrl: "",
     });
 
     useEffect(() => {
@@ -82,7 +75,6 @@ const ResendConfig = ({ pluginId, onSave, settings }: ConfigProps) => {
                 fromDomain: domain || prev.fromDomain,
                 hiringManagerEmail: typeof stored.hiringManagerEmail === "string" ? stored.hiringManagerEmail : prev.hiringManagerEmail,
                 recruiterEmail: typeof stored.recruiterEmail === "string" ? stored.recruiterEmail : prev.recruiterEmail,
-                offerSigningUrl: typeof stored.offerSigningUrl === "string" ? stored.offerSigningUrl : prev.offerSigningUrl,
             }));
         }
     }, [settings]);
@@ -102,18 +94,11 @@ const ResendConfig = ({ pluginId, onSave, settings }: ConfigProps) => {
             fromDomain: domain || "",
             hiringManagerEmail: typeof stored?.hiringManagerEmail === "string" ? stored.hiringManagerEmail : "",
             recruiterEmail: typeof stored?.recruiterEmail === "string" ? stored.recruiterEmail : "",
-            offerSigningUrl: typeof stored?.offerSigningUrl === "string" ? stored.offerSigningUrl : "",
         };
     }, [settings]);
     const isDirty =
         JSON.stringify(config) !== JSON.stringify(initialConfig) ||
-        JSON.stringify(enabledIntegrations ?? {}) !== JSON.stringify(settings.enabledIntegrations ?? {}) ||
         apiKey.trim() !== "";
-    // Integration toggles need a sender identity to be meaningful.
-    const senderComplete =
-        config.companyName.trim() !== "" &&
-        config.fromAlias.trim() !== "" &&
-        config.fromDomain.trim() !== "";
 
     useEffect(() => {
         if (!isDirty) return;
@@ -148,6 +133,7 @@ const ResendConfig = ({ pluginId, onSave, settings }: ConfigProps) => {
     };
 
     const handleDisconnect = async () => {
+        if (!confirm("Disconnect Resend? The stored API key will be removed and candidate email will fall back to Applico's platform address until you reconnect.")) return;
         setConnectError(null);
         try {
             // Clear server-side FIRST; only drop the local auth state on
@@ -197,19 +183,33 @@ const ResendConfig = ({ pluginId, onSave, settings }: ConfigProps) => {
         }
     }, [isConnected, maskedKey, loadDomains]);
 
+    // Send a REAL test email through the stored configuration to the
+    // current user's own inbox; the server reports Resend's real result.
+    const handleTestSend = async () => {
+        setTesting(true);
+        setTestState(null);
+        try {
+            const result = await sendResendTestEmail();
+            setTestState({ ok: result.success, message: result.message });
+        } catch (e) {
+            setTestState({ ok: false, message: (e as Error).message || "Failed to send test email" });
+        } finally {
+            setTesting(false);
+        }
+    };
+
     // ── Save ───────────────────────────────────────────────────────────────────
     const handleSave = async () => {
         setSaving(true);
         setDomainError(null);
+        setSaveError(null);
         // U7: validate everything the form collects, like the existing
-        // domain check — malformed contact emails and non-https offer
-        // URLs used to save silently, and a typed domain with an empty
-        // alias silently discarded the alias (falling back to the stored
-        // From address).
+        // domain check — malformed contact emails used to save silently,
+        // and a typed domain with an empty alias silently discarded the
+        // alias (falling back to the stored From address).
         const errors: {
             hiringManagerEmail?: string;
             recruiterEmail?: string;
-            offerSigningUrl?: string;
             fromAlias?: string;
         } = {};
         const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -218,9 +218,6 @@ const ResendConfig = ({ pluginId, onSave, settings }: ConfigProps) => {
         }
         if (config.recruiterEmail.trim() && !emailRe.test(config.recruiterEmail.trim())) {
             errors.recruiterEmail = "Enter a valid email address.";
-        }
-        if (config.offerSigningUrl.trim() && !config.offerSigningUrl.trim().startsWith("https://")) {
-            errors.offerSigningUrl = "Enter a full https:// URL.";
         }
         const domain = config.fromDomain.trim();
         let domainInvalid = false;
@@ -247,44 +244,59 @@ const ResendConfig = ({ pluginId, onSave, settings }: ConfigProps) => {
             // offers verified ones, but the text fallback (sending-only
             // keys, load failures, no verified domains) is user-typed.
             // Preserve the stored From address when the form doesn't
-            // supply a complete one: the server replaces config wholesale,
-            // so omitting fromAddress here used to silently wipe it.
+            // supply a complete one.
             const storedFromAddress = typeof settings?.config?.fromAddress === "string"
                 ? settings.config.fromAddress
                 : "";
             const fromAddress = config.fromAlias.trim() && domain
                 ? `${config.fromAlias.trim()}@${domain}`
                 : storedFromAddress || undefined;
-            // Only send credentials when the user typed a NEW key — otherwise
-            // omit them and the server preserves the stored (encrypted) key.
-            const next_settings: OrgPluginSettings = {
-                ...settings,
-                active: true,
-                config: {
-                    ...config,
-                    ...(fromAddress ? { fromAddress } : {}),
-                },
-                enabledIntegrations,
+            // Send ONLY the server-allowlisted config keys. The form's
+            // fromAlias/fromDomain are editing state — the server stores
+            // the derived fromAddress and rejects unknown keys, so
+            // spreading the form state here used to fail every save.
+            const nextConfig: Record<string, unknown> = {
+                companyName: config.companyName.trim(),
+                hiringManagerEmail: config.hiringManagerEmail.trim(),
+                recruiterEmail: config.recruiterEmail.trim(),
+                ...(fromAddress ? { fromAddress } : {}),
             };
-            if (apiKey.trim()) {
-                next_settings.credentials = { apiKey: apiKey.trim() };
+            const typedKey = apiKey.trim();
+            if (typedKey) {
+                // A typed key is verified exactly like Connect before
+                // anything persists: an unverified key must never be
+                // saved or activated. On failure the typed key stays in
+                // the form and nothing is stored.
+                const check = await verifyResend(typedKey);
+                if (!check.success) throw new Error(check.message);
+                await onSave({
+                    ...settings,
+                    active: true,
+                    credentials: { apiKey: typedKey },
+                    config: nextConfig,
+                });
+                await authenticate("resend", { apiKey: typedKey });
             } else {
+                // Config-only save: keep the current active state and
+                // omit credentials so the server preserves the stored
+                // (encrypted) key.
+                const next_settings: OrgPluginSettings = {
+                    ...settings,
+                    active: settings.active,
+                    config: nextConfig,
+                };
                 delete next_settings.credentials;
+                await onSave(next_settings);
             }
-            await onSave(next_settings);
             setApiKey("");
             setSaved(true);
             setTimeout(() => setSaved(false), 2500);
         } catch (e) {
-            console.error("Failed to save Resend settings", e);
+            setSaveError((e as Error).message || "Failed to save Resend settings");
         } finally {
             setSaving(false);
         }
     };
-
-    // const fromAddress = config.fromAlias && config.fromDomain
-    //     ? `${config.fromAlias}@${config.fromDomain}`
-    //     : "";
 
     return (
         <div className="relative">
@@ -303,7 +315,7 @@ const ResendConfig = ({ pluginId, onSave, settings }: ConfigProps) => {
                     <div>
                         <div className="text-sm font-semibold text-background/80">Resend</div>
                         <div className="text-xs text-background/20">
-                            Email Integration
+                            Candidate email
                         </div>
                     </div>
                 </div>
@@ -363,9 +375,17 @@ const ResendConfig = ({ pluginId, onSave, settings }: ConfigProps) => {
                             Resend Settings
                         </h1>
                         <p className="mt-1 text-[13px] text-muted-foreground leading-tight">
-                            Sends a branded confirmation email when a candidate applies.
+                            Sending identity for candidate email (confirmations, interviews, automation). When Resend is active, candidate email is sent from the From address below through your Resend account; otherwise Applico&apos;s platform address is used.
                         </p>
                     </div>
+
+                    {/* Save failures surface here, in the Resend section —
+                        not only in the page-level banner. */}
+                    {saveError && (
+                        <div role="alert" className="rounded-md border border-red-500/50 bg-red-500/10 px-4 py-3 text-sm text-red-400 mb-6">
+                            ⚠ {saveError}
+                        </div>
+                    )}
 
                     {/* Sections */}
                     <ApiKeySection
@@ -390,13 +410,44 @@ const ResendConfig = ({ pluginId, onSave, settings }: ConfigProps) => {
                         fieldErrors={fieldErrors}
                     />
 
-                    <IntegrationsSection
-                        enabled={enabledIntegrations}
-                        onChange={setEnabledIntegrations}
-                        intergrations={INTERGRATIONS!}
-                        isConnected={isConnected || hasSavedKey}
-                        canEnable={senderComplete}
-                    />
+                    {/* Test-send through the STORED configuration — sends a
+                        real email to your own inbox and reports Resend's
+                        real result. Disabled until a key is stored. */}
+                    <section className="bg-card overflow-hidden rounded-md mb-3 border">
+                        <div className="p-4 border-b bg-transparent">
+                            <div className="text-[13px] uppercase tracking-wide font-bold">
+                                Test Email
+                            </div>
+                            <div className="text-[11px] mt-0.5">
+                                Sends a real email through your stored Resend key and From address to your account email, and reports Resend&apos;s result.
+                            </div>
+                        </div>
+                        <div className="my-5 px-4">
+                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                <Button
+                                    variant="outline"
+                                    onClick={handleTestSend}
+                                    disabled={!hasSavedKey || testing}
+                                >
+                                    {testing ? "Sending…" : "Send test email"}
+                                </Button>
+                                {testState && (
+                                    <span style={{
+                                        fontSize: 11, fontFamily: "monospace",
+                                        color: testState.ok ? "#10b981" : "#f87171",
+                                    }}>
+                                        {testState.ok ? "✓ " : "⚠ "}{testState.message}
+                                    </span>
+                                )}
+                            </div>
+                            {!hasSavedKey && (
+                                <p style={{ margin: "5px 0 0", fontSize: 11, color: "#374151", fontFamily: "monospace" }}>
+                                    Connect a Resend API key first — the test email sends through your stored key.
+                                </p>
+                            )}
+                        </div>
+                    </section>
+
                 </div>
             </div>
         </div>
@@ -416,7 +467,6 @@ type SenderConfig = {
     fromDomain: string;
     hiringManagerEmail: string;
     recruiterEmail: string;
-    offerSigningUrl: string;
 };
 
 type SenderSectionProps = {
@@ -431,7 +481,6 @@ type SenderSectionProps = {
     fieldErrors: {
         hiringManagerEmail?: string;
         recruiterEmail?: string;
-        offerSigningUrl?: string;
         fromAlias?: string;
     };
 };
@@ -458,7 +507,7 @@ const SenderSection = ({ config, onChange, domains, domainsLoading, domainsError
                 </div>
 
                 <div className="text-[11px] mt-0.5" >
-                    Controls the From address and company branding on all outgoing emails
+                    Sets the From address and sender name on candidate email sent through your Resend account
                 </div>
             </div>
 
@@ -471,23 +520,16 @@ const SenderSection = ({ config, onChange, domains, domainsLoading, domainsError
                         letterSpacing: "0.08em", textTransform: "uppercase",
                         marginBottom: 6,
                     }}>
-                        Company Name
+                        Sender display name
                     </label>
                     <Input
                         value={config.companyName}
                         onChange={e => onChange({ ...config, companyName: e.target.value })}
                         placeholder="Acme Corp"
                     />
-                    {!isConnected && auth.status !== "error" && (
-                        <p style={{ margin: "5px 0 0", fontSize: 11, color: "#374151", fontFamily: "monospace" }}>
-                            Appears in email headers and templates
-                        </p>
-                    )}
-                    {auth.status === "error" && (
-                        <p style={{ margin: "5px 0 0", fontSize: 11, color: "#f87171", fontFamily: "monospace" }}>
-                            ⚠ {auth.error}
-                        </p>
-                    )}
+                    <p style={{ margin: "5px 0 0", fontSize: 11, color: "#374151", fontFamily: "monospace" }}>
+                        Sender display name for candidate email (defaults to your organization name)
+                    </p>
                 </div>
 
                 <div className="mt-5">
@@ -555,9 +597,12 @@ const SenderSection = ({ config, onChange, domains, domainsLoading, domainsError
                             </select>
                         )}
                     </div>
+                    <p style={{ margin: "5px 0 0", fontSize: 11, color: "#374151", fontFamily: "monospace" }}>
+                        The address candidate email is sent from — it must be on a domain verified in your Resend account.
+                    </p>
                     {config.fromAlias && config.fromDomain && (
                         <p style={{ margin: "5px 0 0", fontSize: 11, color: "#10b981", fontFamily: "monospace" }}>
-                            → {config.companyName || "Your Company"} &lt;{config.fromAlias}@{config.fromDomain}&gt;
+                            → {config.companyName || "(your organization name)"} &lt;{config.fromAlias}@{config.fromDomain}&gt;
                         </p>
                     )}
 
@@ -629,16 +674,9 @@ const SenderSection = ({ config, onChange, domains, domainsLoading, domainsError
                             ⚠ {fieldErrors.hiringManagerEmail}
                         </p>
                     )}
-                    {!isConnected && auth.status !== "error" && (
-                        <p style={{ margin: "5px 0 0", fontSize: 11, color: "#374151", fontFamily: "monospace" }}>
-                            Stored for future notification emails — no automated email uses it yet
-                        </p>
-                    )}
-                    {auth.status === "error" && (
-                        <p style={{ margin: "5px 0 0", fontSize: 11, color: "#f87171", fontFamily: "monospace" }}>
-                            ⚠ {auth.error}
-                        </p>
-                    )}
+                    <p style={{ margin: "5px 0 0", fontSize: 11, color: "#374151", fontFamily: "monospace" }}>
+                        Used by automation rules that email the recruiter / hiring manager.
+                    </p>
                 </div>
 
                 <div className="mt-5">
@@ -663,143 +701,10 @@ const SenderSection = ({ config, onChange, domains, domainsLoading, domainsError
                             ⚠ {fieldErrors.recruiterEmail}
                         </p>
                     )}
-                    {!isConnected && auth.status !== "error" && (
-                        <p style={{ margin: "5px 0 0", fontSize: 11, color: "#374151", fontFamily: "monospace" }}>
-                            Stored for future notification emails — no automated email uses it yet
-                        </p>
-                    )}
-                    {auth.status === "error" && (
-                        <p style={{ margin: "5px 0 0", fontSize: 11, color: "#f87171", fontFamily: "monospace" }}>
-                            ⚠ {auth.error}
-                        </p>
-                    )}
-                </div>
-            </div>
-
-            <div className="my-5 px-4">
-                <label style={{
-                    display: "block", fontSize: 11, fontWeight: 600,
-                    color: auth.status === "error" ? "#f87171" : "#6b7280",
-                    fontFamily: "'Geist Mono', monospace",
-                    letterSpacing: "0.08em", textTransform: "uppercase",
-                    marginBottom: 6,
-                }}>
-                    Offer Signing URL
-                </label>
-                <Input
-                    value={config.offerSigningUrl}
-                    onChange={e => onChange({ ...config, offerSigningUrl: e.target.value })}
-                    placeholder="https://app.docusign.com/sign/…"
-
-                />
-                {fieldErrors.offerSigningUrl && (
-                    <p style={{ margin: "5px 0 0", fontSize: 11, color: "#f87171", fontFamily: "monospace" }}>
-                        ⚠ {fieldErrors.offerSigningUrl}
-                    </p>
-                )}
-                {!isConnected && auth.status !== "error" && (
                     <p style={{ margin: "5px 0 0", fontSize: 11, color: "#374151", fontFamily: "monospace" }}>
-                        Optional — stored for a future offer-letter email; no automated email uses it yet
+                        Used by automation rules that email the recruiter / hiring manager.
                     </p>
-                )}
-                {auth.status === "error" && (
-                    <p style={{ margin: "5px 0 0", fontSize: 11, color: "#f87171", fontFamily: "monospace" }}>
-                        ⚠ {auth.error}
-                    </p>
-                )}
-            </div>
-        </section>
-    );
-};
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Integration toggles
-// ─────────────────────────────────────────────────────────────────────────────
-type IntergrationSectionProps = {
-    enabled: Record<string, boolean> | undefined;
-    onChange: React.Dispatch<SetStateAction<Record<string, boolean> | undefined>>;
-    isConnected: boolean;
-    intergrations: ATSIntegration[]
-    /** Company name + a complete From address are set — required before
-        a toggle can be enabled (U7). */
-    canEnable: boolean;
-};
-
-function IntegrationsSection({ enabled, onChange, isConnected, intergrations, canEnable }: IntergrationSectionProps) {
-    const triggerColors = {
-        candidate_applied: { color: "#818cf8", bg: "#1e1b4b" },
-        stage_changed: { color: "#0ea5e9", bg: "#0c1a2e" },
-        interview_scheduled: { color: "#8b5cf6", bg: "#1a0d2e" },
-        offer_extended: { color: "#f59e0b", bg: "#1f1500" },
-        resume_uploaded: { color: "#2dd4bf", bg: "#0d1f1c" },
-        score_updated: { color: "#10b981", bg: "#0d1a14" },
-    };
-
-    return (
-        <section className="bg-card overflow-hidden rounded-md mb-3 border">
-            <div className="px-5 py-4 border-b bg-transparent">
-                <div className="text-[13px] uppercase tracking-wide font-bold">
-                    Active Integrations
                 </div>
-
-                <div className="text-[11px] mt-0.5" >
-                    Toggle which email automations fire. Individual integrations can also be controlled per pipeline stage.
-                </div>
-                {!canEnable && (
-                    <div className="text-[11px] mt-1 text-amber-500">
-                        Add a company name and a complete From address above before integrations can be enabled.
-                    </div>
-                )}
-            </div>
-
-            <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                {intergrations?.map((intg, i) => {
-                    const trigger = intg.getSupportedTriggers()[0].on[0]
-                    const tc = triggerColors[trigger] ?? { color: "#6b7280", bg: "#111" };
-                    const isEnabled = (enabled && enabled[intg.id]) ?? false;
-
-                    return (
-                        <div
-                            key={intg.id}
-                            style={{
-                                display: "flex", alignItems: "center", gap: 14,
-                                padding: "12px 14px", borderRadius: 8,
-                                background: isEnabled ? "#0d0d0d" : "transparent",
-                                border: `1px solid ${isEnabled ? "#1f1f1f" : "transparent"}`,
-                                transition: "all 0.15s",
-                                opacity: !isConnected || !canEnable ? 0.4 : 1,
-                            }}
-                        >
-                            <span style={{ fontSize: 18, flexShrink: 0 }}>{intg.icon}</span>
-
-                            <div style={{ flex: 1, minWidth: 0 }}>
-                                <div style={{
-                                    display: "flex", alignItems: "center", gap: 8, marginBottom: 3, flexWrap: "wrap",
-                                }}>
-                                    <span style={{
-                                        fontSize: 13, fontWeight: 600, color: "#d1d5db",
-                                        fontFamily: "'Instrument Sans', sans-serif",
-                                    }}>
-                                        {intg.name}
-                                    </span>
-                                    <Badge style={{ color: tc.color, backgroundColor: tc.bg }}>{trigger}</Badge>
-                                    {intg.to && (
-                                        <Badge style={{ color: "#4b5563", backgroundColor: "#0a0a0a" }}>→ {intg.to}</Badge>
-                                    )}
-                                </div>
-                                <div style={{ fontSize: 11, color: "#374151", fontFamily: "monospace", lineHeight: 1.5 }}>
-                                    {intg.description}
-                                </div>
-                            </div>
-
-                            <Switch
-                                checked={isEnabled}
-                                onCheckedChange={v => onChange({ ...enabled, [intg.id]: v })}
-                                disabled={!isConnected || !canEnable}
-                            />
-                        </div>
-                    );
-                })}
             </div>
         </section>
     );

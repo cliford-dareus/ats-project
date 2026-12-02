@@ -27,7 +27,7 @@ export function toWhatsappConsentState(row: WhatsappConsentRow): WhatsappConsent
     };
 }
 
-export function toWhatsappMessageState(row: WhatsappMessageRow): WhatsappMessageState {
+export function toWhatsappMessageState(row: WhatsappMessageRow, sentByName?: string | null): WhatsappMessageState {
     return {
         id: row.id,
         applicationId: row.application_id,
@@ -39,6 +39,7 @@ export function toWhatsappMessageState(row: WhatsappMessageRow): WhatsappMessage
         status: row.status,
         errorMessage: row.error_message,
         sentBy: row.sent_by,
+        sentByName: row.sent_by ? (sentByName ?? "Team member") : null,
         createdAt: row.created_at ? row.created_at.toISOString() : null,
         updatedAt: row.updated_at ? row.updated_at.toISOString() : null,
     };

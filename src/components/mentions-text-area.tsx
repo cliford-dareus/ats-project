@@ -77,6 +77,17 @@ export function MentionTextarea({
         setValue(newValue);
         onChange?.(newValue);
 
+        // Prune mentions whose @handle no longer appears in the text
+        // (deleted or edited away), so a removed mention never notifies.
+        if (mentions.length > 0) {
+            const pruned = mentions.filter((m) =>
+                newValue.includes(`@${m.username || m.name}`),
+            );
+            if (pruned.length !== mentions.length) {
+                onMentionsChange(pruned);
+            }
+        }
+
         // Look backwards from cursor for the nearest @
         const textBeforeCursor = newValue.slice(0, cursorPos);
         const atIndex = textBeforeCursor.lastIndexOf("@");

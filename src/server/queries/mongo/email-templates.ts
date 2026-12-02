@@ -2,13 +2,15 @@
 
 import mongodb from "@/lib/mongodb";
 import EmailTemplate from '@/models/email-templates';
-import { SYSTEM_TEMPLATES } from "@/lib/constant";
+import { SYSTEM_TEMPLATES, SYSTEM_TEMPLATE_VERSION } from "@/lib/constant";
 import { auth } from "@clerk/nextjs/server";
 
 /**
- * Seed the default system templates for an org, idempotently.
- * Upserts keyed on (organizationId, templateId), so concurrent calls and
- * repeat runs never duplicate a template. Only missing keys are inserted.
+ * Seed + refresh the default system templates for an org.
+ * Missing templates are inserted at the current SYSTEM_TEMPLATE_VERSION;
+ * rows still owned by the system (isSystem) and behind the current
+ * version are updated to the new subject/body. Rows the org edited
+ * (isSystem flipped to false on edit) are never touched.
  */
 export async function ensure_default_templates(orgId: string) {
     await mongodb();
@@ -25,9 +27,29 @@ export async function ensure_default_templates(orgId: string) {
                     body: tpl.body,
                     isDefault: true,
                     isSystem: true,
+                    systemVersion: SYSTEM_TEMPLATE_VERSION,
                 },
             },
             { upsert: true },
+        );
+        await EmailTemplate.updateOne(
+            {
+                organizationId: orgId,
+                templateId: tpl.templateId,
+                isSystem: true,
+                $or: [
+                    { systemVersion: { $lt: SYSTEM_TEMPLATE_VERSION } },
+                    { systemVersion: { $exists: false } },
+                ],
+            },
+            {
+                $set: {
+                    name: tpl.name,
+                    subject: tpl.subject,
+                    body: tpl.body,
+                    systemVersion: SYSTEM_TEMPLATE_VERSION,
+                },
+            },
         );
     }
 }
@@ -38,17 +60,12 @@ export async function getEmailTemplates() {
     const { orgId } = await auth();
     if (!orgId) return JSON.stringify([]);
 
-    let templates = await EmailTemplate.find({
+    // Seed missing system templates and refresh system-owned rows that
+    // are behind SYSTEM_TEMPLATE_VERSION (edited rows are untouched).
+    await ensure_default_templates(orgId);
+    const templates = await EmailTemplate.find({
         organizationId: orgId,
     }).sort({ createdAt: -1 });
-
-    // Lazy seed: an org with no templates gets the system defaults on first read.
-    if (templates.length === 0) {
-        await ensure_default_templates(orgId);
-        templates = await EmailTemplate.find({
-            organizationId: orgId,
-        }).sort({ createdAt: -1 });
-    }
 
     return JSON.stringify(templates);
 };
@@ -117,12 +134,16 @@ export async function saveEmailTemplate(data: {
 
     if (data.id) {
         // Update — scoped to the session org so one org cannot overwrite another's template.
+        // Editing a system template makes it the org's own: isSystem
+        // flips to false so SYSTEM_TEMPLATE_VERSION refreshes stop
+        // overwriting the org's wording.
         await EmailTemplate.updateOne(
             { _id: data.id, organizationId: orgId },
             {
                 name: data.name,
                 subject: data.subject,
                 body: data.body,
+                isSystem: false,
                 updatedAt: new Date(),
             }
         );

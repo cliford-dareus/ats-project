@@ -13,7 +13,9 @@
 // calls `executeActionInternal` directly with a queue-verified org.
 // ─────────────────────────────────────────────────────────────────────────────
 import type { AutomationAction, ATSContext, TriggerEvent } from "@/types";
+import { automationActionSchema } from "@/zod";
 import { requirePermission } from "@/server/permissions";
+import { record_activity } from "@/server/activity/record-activity";
 import { executeActionInternal } from "./automation-engine-executor";
 
 /**
@@ -39,10 +41,43 @@ export async function executeAction(
     context: ATSContext,
 ): Promise<unknown> {
     const session = await requirePermission("job:edit");
+    // The action itself is browser-supplied: validate it against the
+    // same schema rule saves use, so a crafted action (unknown
+    // integration, empty body, …) fails here instead of deep in the
+    // executor.
+    const parsedAction = automationActionSchema.safeParse(action);
+    if (!parsedAction.success) {
+        throw new Error(`Invalid automation action: ${parsedAction.error.issues[0]?.message ?? "validation failed"}`);
+    }
+    // Settings allowlist: only a positive applicationId may cross this
+    // boundary — everything else the caller put in settings is dropped.
+    const rawApplicationId = Number(context.settings?.applicationId);
     const sessionContext: ATSContext = {
         ...context,
         organization_id: session.orgId,
         user_id: session.userId,
+        settings:
+            Number.isInteger(rawApplicationId) && rawApplicationId > 0
+                ? { applicationId: rawApplicationId }
+                : {},
     };
-    return executeActionInternal(action, event, sessionContext);
+    try {
+        return await executeActionInternal(parsedAction.data as AutomationAction, event, sessionContext);
+    } catch (error) {
+        // Browser-path failures get the same audit record the worker
+        // writes (automation.execution_failed) — a failed run must not
+        // vanish just because it ran from the dashboard.
+        const applicationId =
+            event.applicationId ??
+            (Number.isInteger(rawApplicationId) && rawApplicationId > 0 ? rawApplicationId : undefined);
+        if (applicationId) {
+            await record_activity({
+                action: "automation.execution_failed",
+                entity_type: "application",
+                entity_id: applicationId,
+                summary: `Automation ${parsedAction.data.type} failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 512),
+            });
+        }
+        throw error;
+    }
 }

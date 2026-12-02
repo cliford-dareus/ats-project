@@ -15,6 +15,7 @@ import ApplicationPreview from "@/app/(dashboard)/applications/_components/appli
 import { delete_application_action, update_application_stage_action } from "@/server/actions/application_actions";
 import { get_job_listings_stages_action } from "@/server/actions/job-listings-actions";
 import { update_candidate_action } from "@/server/actions/candidates-actions";
+import { bulk_rejection_email_message } from "@/lib/rejection-email";
 import { create_note } from "@/server/queries/mongo/note";
 import { JOB_STAGES } from "@/zod";
 import { useHasPermission } from "@/lib/use-permission";
@@ -54,6 +55,7 @@ const ApplicationList = ({application, pageCount}: Props) => {
     const [isDeleting, setIsDeleting] = useState(false);
     const [isBulkBusy, setIsBulkBusy] = useState(false);
     const [bulkError, setBulkError] = useState<string | null>(null);
+    const [bulkNotice, setBulkNotice] = useState<string | null>(null);
     const [bulkStage, setBulkStage] = useState<string>("");
     const [bulkRejectReason, setBulkRejectReason] = useState<string>("");
     // Bumps after a bulk op so the table remounts and its internal
@@ -130,8 +132,10 @@ const ApplicationList = ({application, pageCount}: Props) => {
     const handleBulkReject = async (reason: string) => {
         setBulkRejectReason("");
         setBulkError(null);
+        setBulkNotice(null);
         if (selected.length === 0) return;
         setIsBulkBusy(true);
+        const emailCounts = { emailed: 0, email_failed: 0, email_skipped: 0 };
         try {
             for (const app of selected) {
                 const result = await update_candidate_action({
@@ -143,6 +147,12 @@ const ApplicationList = ({application, pageCount}: Props) => {
                     setIsBulkBusy(false);
                     return;
                 }
+                if (result && typeof result === "object") {
+                    const counts = result as { emailed?: number; email_failed?: number; email_skipped?: number };
+                    emailCounts.emailed += counts.emailed ?? 0;
+                    emailCounts.email_failed += counts.email_failed ?? 0;
+                    emailCounts.email_skipped += counts.email_skipped ?? 0;
+                }
                 await create_note({
                     text: `Rejected: ${reason}`,
                     note_id: `candidate_${app.candidate_id}`,
@@ -152,6 +162,12 @@ const ApplicationList = ({application, pageCount}: Props) => {
                     mentions: [],
                 });
             }
+            const emailMessage = bulk_rejection_email_message(emailCounts);
+            setBulkNotice(
+                emailMessage
+                    ? `Rejected ${selected.length} candidate${selected.length === 1 ? "" : "s"}: ${reason}. ${emailMessage}.`
+                    : `Rejected ${selected.length} candidate${selected.length === 1 ? "" : "s"}: ${reason}.`,
+            );
             finishBulk();
         } catch (err) {
             setBulkError((err as Error).message || "There was an error rejecting applications");
@@ -227,6 +243,12 @@ const ApplicationList = ({application, pageCount}: Props) => {
                         <span className="text-xs text-red-600">{bulkError}</span>
                     )}
                 </div>
+            )}
+
+            {bulkNotice && (
+                <p className="text-xs rounded-xl px-3 py-2 border mb-2 text-foreground bg-muted border-border">
+                    {bulkNotice}
+                </p>
             )}
 
             <div className="rounded-2xl border border-border shadow-sm overflow-hidden">

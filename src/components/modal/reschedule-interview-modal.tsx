@@ -55,6 +55,9 @@ const RescheduleInterviewModal = ({ isOpen, setIsOpen, interview }: Props) => {
     const router = useRouter();
     const [isRescheduling, setIsRescheduling] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    // Rescheduled, but the update email failed — warn instead of
+    // closing as if the candidate was notified.
+    const [emailWarning, setEmailWarning] = useState(false);
 
     const form = useForm<z.infer<typeof rescheduleSchema>>({
         resolver: zodResolver(rescheduleSchema),
@@ -94,6 +97,7 @@ const RescheduleInterviewModal = ({ isOpen, setIsOpen, interview }: Props) => {
             location: interview.locations ?? "",
         });
         setError(null);
+        setEmailWarning(false);
     }, [isOpen, interview, form]);
 
     const handleReschedule = async (
@@ -110,15 +114,19 @@ const RescheduleInterviewModal = ({ isOpen, setIsOpen, interview }: Props) => {
         );
 
         try {
-            await reschedule_interview_action({
+            const result = await reschedule_interview_action({
                 interviewId: interview.id,
                 start_at: startDateTime,
                 end_at: endDateTime,
                 type: data.type,
                 location: data.location,
             });
-            setIsOpen(false);
             router.refresh();
+            if (result.email_sent === false) {
+                setEmailWarning(true);
+            } else {
+                setIsOpen(false);
+            }
         } catch (err) {
             setError(
                 err instanceof Error
@@ -135,7 +143,10 @@ const RescheduleInterviewModal = ({ isOpen, setIsOpen, interview }: Props) => {
             open={isOpen}
             onOpenChange={(open) => {
                 setIsOpen(open);
-                if (!open) setError(null);
+                if (!open) {
+                    setError(null);
+                    setEmailWarning(false);
+                }
             }}
         >
             <DialogContent className="sm:max-w-md">
@@ -278,6 +289,17 @@ const RescheduleInterviewModal = ({ isOpen, setIsOpen, interview }: Props) => {
                             />
                         </div>
 
+                        {emailWarning && (
+                            <div className="flex items-start gap-2 text-sm text-amber-700 bg-amber-50 border border-amber-100 rounded-xl px-3 py-2">
+                                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                                <span>
+                                    Interview rescheduled, but the update email failed
+                                    to send — share the new time with the candidate
+                                    manually.
+                                </span>
+                            </div>
+                        )}
+
                         {error && (
                             <div className="flex items-start gap-2 text-sm text-red-600 bg-red-50 border border-red-100 rounded-xl px-3 py-2">
                                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -285,18 +307,28 @@ const RescheduleInterviewModal = ({ isOpen, setIsOpen, interview }: Props) => {
                             </div>
                         )}
 
-                        <Button
-                            type="submit"
-                            disabled={isRescheduling}
-                            className="w-full"
-                        >
-                            {isRescheduling && (
-                                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                            )}
-                            {isRescheduling
-                                ? "Rescheduling…"
-                                : "Reschedule interview"}
-                        </Button>
+                        {emailWarning ? (
+                            <Button
+                                type="button"
+                                className="w-full"
+                                onClick={() => setIsOpen(false)}
+                            >
+                                Done
+                            </Button>
+                        ) : (
+                            <Button
+                                type="submit"
+                                disabled={isRescheduling}
+                                className="w-full"
+                            >
+                                {isRescheduling && (
+                                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                                )}
+                                {isRescheduling
+                                    ? "Rescheduling…"
+                                    : "Reschedule interview"}
+                            </Button>
+                        )}
                     </form>
                 </Form>
             </DialogContent>

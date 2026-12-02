@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useCallback } from "react";
-import {Building2, Calendar, FileText, User } from "lucide-react";
+import {Building2, Calendar, FileText, MessagesSquare, User } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
     CustomTabsTrigger,
@@ -15,6 +15,8 @@ import AddCandidateAttachmentModal from "@/components/modal/upload_candidate_att
 import CandidateExperienceAndEducation from "./candidate-experience-education";
 import CandidateDocuments from "@/app/(dashboard)/candidates/[candidateId]/_components/candidate-documents";
 import type { NoteType } from "@/types";
+import CommunicationTimeline from "@/components/communication-timeline";
+import type { TimelineEntry } from "@/server/actions/communication-actions";
 
 type Props = {
     // The detail query returns drizzle rows + scoreCards/attachment, which
@@ -30,9 +32,12 @@ type Props = {
      * loader and passed through untouched. */
     scheduleOptions?: CandidateScheduleOption[];
     interviewerNames?: Record<number, string[]>;
+    /** Unified communication timeline, fetched server-side when the
+     * viewer has communication:view. Undefined hides the tab. */
+    communicationEntries?: TimelineEntry[] | null;
 };
 
-type TabValue = "overview" | "experience" | "documents" | "interview";
+type TabValue = "overview" | "experience" | "documents" | "interview" | "communication";
 const DEFAULT_TAB: TabValue = "overview";
 
 /**
@@ -50,7 +55,7 @@ function parseCandidateNotes(value: unknown): NoteType[] {
     }
 }
 
-const CandidateTabs = ({ data, candidate_details, candidate_notes, scheduleOptions, interviewerNames }: Props) => {
+const CandidateTabs = ({ data, candidate_details, candidate_notes, scheduleOptions, interviewerNames, communicationEntries }: Props) => {
     const pathname = usePathname();
     const router = useRouter();
     const searchParams = useSearchParams();
@@ -65,8 +70,11 @@ const CandidateTabs = ({ data, candidate_details, candidate_notes, scheduleOptio
 
     useEffect(() => {
         const tabParam = searchParams.get('tab') as TabValue;
-        setActiveTab(tabParam || DEFAULT_TAB);
-    }, [searchParams]);
+        const knownTabs: TabValue[] = communicationEntries !== undefined
+            ? ["overview", "experience", "documents", "interview", "communication"]
+            : ["overview", "experience", "documents", "interview"];
+        setActiveTab(tabParam && knownTabs.includes(tabParam) ? tabParam : DEFAULT_TAB);
+    }, [searchParams, communicationEntries]);
 
     // The Mongo details doc carries a single `skills` array (camelCase
     // `resumeSummary` too) — it is the technical-skills list. There is
@@ -88,6 +96,9 @@ const CandidateTabs = ({ data, candidate_details, candidate_notes, scheduleOptio
                                 { id: 'experience', label: 'Experience & Education', icon: Building2 },
                                 { id: 'interview', label: 'Interviews & Assessment', icon: Calendar },
                                 { id: 'documents', label: 'Resume & Docs', icon: FileText },
+                                ...(communicationEntries !== undefined
+                                    ? [{ id: 'communication', label: 'Communication', icon: MessagesSquare }]
+                                    : []),
                             ].map((tab) => (
                                 <CustomTabsTrigger
                                     key={tab.id}
@@ -121,6 +132,13 @@ const CandidateTabs = ({ data, candidate_details, candidate_notes, scheduleOptio
                     <TabsContent value="documents">
                         <CandidateDocuments data={data} resumeSummary={candidate_details?.resumeSummary} />
                     </TabsContent>
+                    {communicationEntries !== undefined && (
+                        <TabsContent value="communication">
+                            <div className="bg-card rounded-2xl border border-border shadow-sm overflow-hidden">
+                                <CommunicationTimeline entries={communicationEntries} />
+                            </div>
+                        </TabsContent>
+                    )}
                     <TabsContent value="interview">
                         <CandidateInterviews
                             data={data}

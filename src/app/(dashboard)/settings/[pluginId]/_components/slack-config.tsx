@@ -43,6 +43,9 @@ const SlackConfig = ({ pluginId, settings, onSave }: ConfigProps) => {
     // Connect/test failures surface inline (via the error auth below)
     // with the server's real message — never a generic alert.
     const [connectError, setConnectError] = useState<string | null>(null);
+    // Save failures render inline in this section (with the server's real
+    // message), not only in the page-level banner.
+    const [saveError, setSaveError] = useState<string | null>(null);
     const maskedUrl = mask_key_for_display(settings?.credentials?.webhookUrl);
     // A stored (masked) URL means the plugin is configured even though
     // nothing was verified this session — config can still be saved.
@@ -115,7 +118,8 @@ const SlackConfig = ({ pluginId, settings, onSave }: ConfigProps) => {
                 ...settings,
                 active: true,
                 credentials: { webhookUrl: urlToUse },
-                config: { ...settings.config, ...(channel.trim() ? { channel: channel.trim() } : {}) },
+                // Explicit channel ("" clears a stored label).
+                config: { ...settings.config, channel: channel.trim() },
             });
             // 3. Only now mark the session authenticated. authenticate()
             // re-verifies (posting a second test message — the same
@@ -130,6 +134,7 @@ const SlackConfig = ({ pluginId, settings, onSave }: ConfigProps) => {
     };
 
     const handleDisconnect = async () => {
+        if (!confirm("Disconnect Slack? The stored webhook URL will be removed and Slack notifications will stop until you reconnect.")) return;
         setConnectError(null);
         setTestState(null);
         try {
@@ -162,28 +167,46 @@ const SlackConfig = ({ pluginId, settings, onSave }: ConfigProps) => {
     // ── Save ───────────────────────────────────────────────────────────────────
     const handleSave = async () => {
         setSaving(true);
+        setSaveError(null);
         try {
-            // Only send credentials when the user typed a NEW URL — otherwise
-            // omit them and the server preserves the stored (encrypted) URL.
-            // (Sending the masked display value back would be useless; the
-            // server also refuses to overwrite a stored URL with a mask.)
-            const next_settings: typeof settings = {
-                ...settings,
-                active: true,
-                config: { ...settings.config, ...(channel.trim() ? { channel: channel.trim() } : {}) },
-                enabledIntegrations,
-            };
-            if (webhookUrl.trim()) {
-                next_settings.credentials = { webhookUrl: webhookUrl.trim() };
+            // The channel is sent explicitly — "" clears a stored label
+            // instead of the stored-config spread resurrecting it.
+            const nextConfig = { ...settings.config, channel: channel.trim() };
+            const typedUrl = webhookUrl.trim();
+            if (typedUrl) {
+                // A typed URL is verified exactly like Connect before
+                // anything persists: an unverified webhook must never be
+                // saved or activated. On failure the typed URL stays in
+                // the form and nothing is stored.
+                const check = await verifySlackWebhook(typedUrl);
+                if (!check.success) throw new Error(check.message);
+                await onSave({
+                    ...settings,
+                    active: true,
+                    credentials: { webhookUrl: typedUrl },
+                    config: nextConfig,
+                    enabledIntegrations,
+                });
+                await authenticate("slack-notify", { webhookUrl: typedUrl });
+                setReentering(false);
             } else {
+                // Config-only save: keep the current active state and
+                // omit credentials so the server preserves the stored
+                // (encrypted) URL.
+                const next_settings: typeof settings = {
+                    ...settings,
+                    active: settings.active,
+                    config: nextConfig,
+                    enabledIntegrations,
+                };
                 delete next_settings.credentials;
+                await onSave(next_settings);
             }
-            await onSave(next_settings);
             setWebhookUrl("");
             setSaved(true);
             setTimeout(() => setSaved(false), 2500);
         } catch (e) {
-            console.error("Failed to save Slack settings", e);
+            setSaveError((e as Error).message || "Failed to save Slack settings");
         } finally {
             setSaving(false);
         }
@@ -262,9 +285,17 @@ const SlackConfig = ({ pluginId, settings, onSave }: ConfigProps) => {
                             Slack Settings
                         </h1>
                         <p className="mt-1 text-[13px] text-muted-foreground leading-tight">
-                            Posts to Slack when candidates move stages or apply — through one incoming webhook, bound to one channel.
+                            Post to Slack when a candidate applies (toggle below) or when an automation rule fires the integration on stage change — through one incoming webhook, bound to one channel. Notifications are off until you turn them on below.
                         </p>
                     </div>
+
+                    {/* Save failures surface here, in the Slack section —
+                        not only in the page-level banner. */}
+                    {saveError && (
+                        <div role="alert" className="rounded-md border border-red-500/50 bg-red-500/10 px-4 py-3 text-sm text-red-400 mb-6">
+                            ⚠ {saveError}
+                        </div>
+                    )}
 
                     {/* Sections */}
                     <WebhookSection
@@ -396,7 +427,9 @@ const WebhookSection = ({
                             {isLoading ? "Verifying…" : "Test & Connect"}
                         </Button>
                     )}
-                    {isConnected && (
+                    {/* Disconnect whenever a webhook is stored — not only
+                        when it was verified this session. */}
+                    {(isConnected || hasSavedUrl) && (
                         <Button variant="outline" onClick={onDisconnect}>
                             Disconnect
                         </Button>
@@ -487,7 +520,7 @@ function IntegrationsSection({ enabled, onChange, isConnected, intergrations }: 
                 </div>
 
                 <div className="text-[11px] mt-0.5" >
-                    Toggle which Slack notifications fire. Stage moves only post through an automation rule (trigger: stage changed → action: fire the Slack integration) — new applications post automatically once toggled on.
+                    Notifications are off until you turn them on here. New applications post while their toggle is on; stage moves only post through an automation rule (trigger: stage changed → action: fire the Slack integration).
                 </div>
             </div>
 

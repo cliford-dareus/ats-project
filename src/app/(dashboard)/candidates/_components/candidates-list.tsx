@@ -9,6 +9,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import CandidatePreview from "@/app/(dashboard)/candidates/_components/candidate-preview";
 import DeleteCandidateModal from "@/components/modal/delete-candidate-modal";
 import { bulk_update_candidate_status_action, delete_candidate_action } from "@/server/actions/candidates-actions";
+import { bulk_rejection_email_message } from "@/lib/rejection-email";
 import { CANDIDATE_STATUS } from "@/zod";
 import { useHasPermission } from "@/lib/use-permission";
 import { useRouter } from "next/navigation";
@@ -26,6 +27,7 @@ const CandidatesList = ({ candidate, pageCount }: Props) => {
     const [isDeleteOpen, setIsDeleteOpen] = useState(false);
     const [isDeleting, setIsDeleting] = useState(false);
     const [bulkError, setBulkError] = useState<string | null>(null);
+    const [bulkNotice, setBulkNotice] = useState<string | null>(null);
     const [bulkStatus, setBulkStatus] = useState<string>("");
     // Bumps after a bulk op so the table remounts and its internal
     // rowSelection (owned by DataTable) clears with the parent selection.
@@ -56,6 +58,7 @@ const CandidatesList = ({ candidate, pageCount }: Props) => {
     const handleBulkStatus = async (status: string) => {
         setBulkStatus("");
         setBulkError(null);
+        setBulkNotice(null);
         const parsed = CANDIDATE_STATUS.safeParse(status);
         if (!parsed.success) return;
         const result = await bulk_update_candidate_status_action(
@@ -65,6 +68,15 @@ const CandidatesList = ({ candidate, pageCount }: Props) => {
         if (result && "error" in result) {
             setBulkError(result.message ?? "There was an error updating candidates");
             return;
+        }
+        if (parsed.data === "REJECTED" && result && typeof result === "object") {
+            const emailMessage = bulk_rejection_email_message(result);
+            const rejected = (result as { rejected?: number }).rejected ?? selected.length;
+            setBulkNotice(
+                emailMessage
+                    ? `Rejected ${rejected} candidate${rejected === 1 ? "" : "s"}. ${emailMessage}.`
+                    : `Rejected ${rejected} candidate${rejected === 1 ? "" : "s"}.`,
+            );
         }
         setSelected([]);
         setTableKey((k) => k + 1);
@@ -108,6 +120,12 @@ const CandidatesList = ({ candidate, pageCount }: Props) => {
                         <span className="text-xs text-red-600">{bulkError}</span>
                     )}
                 </div>
+            )}
+
+            {bulkNotice && (
+                <p className="text-xs rounded-xl px-3 py-2 border mb-2 text-foreground bg-muted border-border">
+                    {bulkNotice}
+                </p>
             )}
 
             <div className="rounded-2xl border border-border shadow-sm overflow-hidden">
