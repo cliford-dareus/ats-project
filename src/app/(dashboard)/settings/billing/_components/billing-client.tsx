@@ -193,7 +193,7 @@ const BillingClient = ({
                 <div className="grid grid-cols-1 md:grid-cols-5 divide-y md:divide-y-0 md:divide-x divide-border">
                     <div className="p-6 space-y-2.5">
                         <div className="flex items-center justify-between text-xs">
-                            <span className="text-muted-foreground font-medium">Active job postings</span>
+                            <span className="text-muted-foreground font-medium">Active jobs</span>
                             <span className="font-mono tabular-nums text-foreground">
                                 {overview.usage.active_jobs.used} / {overview.usage.active_jobs.limit}
                             </span>
@@ -218,7 +218,7 @@ const BillingClient = ({
 
                     <div className="p-6 space-y-2.5">
                         <div className="flex items-center justify-between text-xs">
-                            <span className="text-muted-foreground font-medium">Candidate profiles</span>
+                            <span className="text-muted-foreground font-medium">Candidates</span>
                             <span className="font-mono tabular-nums text-foreground">
                                 {overview.usage.candidates.used.toLocaleString()} / {overview.usage.candidates.limit}
                             </span>
@@ -245,7 +245,7 @@ const BillingClient = ({
 
                     <div className="p-6 space-y-2.5">
                         <div className="flex items-center justify-between text-xs">
-                            <span className="text-muted-foreground font-medium">Ask Apliko AI credits</span>
+                            <span className="text-muted-foreground font-medium">Apliko AI credits</span>
                             <span className="font-mono tabular-nums text-foreground">
                                 {overview.usage.ai_scores.used} / {overview.usage.ai_scores.limit}
                             </span>

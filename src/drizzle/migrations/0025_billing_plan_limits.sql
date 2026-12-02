@@ -41,7 +41,7 @@ CREATE TABLE `stripe_webhook_events` (
 );
 --> statement-breakpoint
 ALTER TABLE `activity_log` MODIFY COLUMN `entity_type` enum('job','candidate','application','interview','plugin','billing') NOT NULL;--> statement-breakpoint
-ALTER TABLE `attachments` ADD `file_size` int;--> statement-breakpoint
+-- ALTER TABLE `attachments` ADD `file_size` int;--> statement-breakpoint
 ALTER TABLE `org_billing` ADD CONSTRAINT `org_billing_organization_organization_clerk_id_fk` FOREIGN KEY (`organization`) REFERENCES `organization`(`clerk_id`) ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE `org_usage` ADD CONSTRAINT `org_usage_organization_organization_clerk_id_fk` FOREIGN KEY (`organization`) REFERENCES `organization`(`clerk_id`) ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 -- Backfill (hand-appended): every existing organization starts its

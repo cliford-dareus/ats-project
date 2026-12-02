@@ -168,7 +168,7 @@ export const get_org_entitlements = async (
     orgId: string,
     now: Date = new Date(),
 ): Promise<OrgEntitlements> => {
-    const row = await get_org_billing_row(orgId);
+    const row = await get_org_billing_row(orgId);    
     if (!row) {
         console.warn(
             `[billing] No org_billing row for org ${orgId} — Free limits apply. Every org creation path writes a trial row; this indicates a missed path.`,

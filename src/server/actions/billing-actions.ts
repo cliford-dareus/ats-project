@@ -105,6 +105,8 @@ export async function get_billing_overview_action(): Promise<
 > {
     try {
         const { orgId } = await requirePermission("billing:manage");
+        console.log(orgId);
+        
         const [ent, row, activeJobs, candidatesUsed, membersUsed, apiKeysUsed] =
             await Promise.all([
                 get_org_entitlements(orgId),

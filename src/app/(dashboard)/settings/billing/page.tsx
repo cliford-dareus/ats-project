@@ -44,6 +44,8 @@ const BillingPage = async ({ searchParams }: Props) => {
             : null;
 
     const result = await get_billing_overview_action();
+    console.log(result);
+    
     if (!result.ok) {
         return (
             <div className="p-6 space-y-2">
