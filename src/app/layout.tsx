@@ -3,6 +3,7 @@ import { Inter, Ubuntu_Mono } from "next/font/google";
 import "./globals.css";
 import { ClerkProvider } from "@clerk/nextjs";
 import { ThemeProvider } from "@/hooks/use-theme";
+import Script from "next/script";
 
 const geistSans = Inter({
     variable: "--font-inter-sans",
@@ -26,6 +27,22 @@ export default function RootLayout({ children, }: Readonly<{
 }>) {
     return (
         <html lang="en" suppressHydrationWarning>
+            <Script id="theme-init" strategy="beforeInteractive">
+                {`try {
+                    const storedTheme = localStorage.getItem('theme');
+                    const theme = storedTheme === 'light' || storedTheme === 'dark'
+                        ? storedTheme
+                        : window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+                    document.documentElement.classList.remove('light', 'dark');
+                    document.documentElement.classList.add(theme);
+                    document.documentElement.style.colorScheme = theme;
+                } catch {
+                    const theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+                    document.documentElement.classList.remove('light', 'dark');
+                    document.documentElement.classList.add(theme);
+                    document.documentElement.style.colorScheme = theme;
+                }`}
+            </Script>
             <body className={`${geistSans.variable} ${geistMono.variable} antialiased`}>
                 <ThemeProvider>
                     <ClerkProvider>

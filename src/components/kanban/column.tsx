@@ -120,7 +120,7 @@ export default function Column({
                 onDragLeave={handleDragLeave}
                 className={cn(
                     "min-h-[200px] border border-zinc-200 h-full rounded-[14px] transition-colors p-1",
-                    active && "bg-blue-50/70 border-2 border-blue-300"
+                    active && "bg-primary/10 border-2 border-primary/40"
                 )}
             >
                 {applications.map((card) => (

@@ -41,7 +41,7 @@ const Layout = async ({ children }: Props) => {
     await ensure_organization_row(orgId, orgSlug ?? "");
 
     return (
-        <div className="relative min-h-screen w-full bg-background text-foreground antialiased">
+        <div className="app-theme relative min-h-screen w-full bg-background text-foreground antialiased">
             {/* Subtle architectural grid & ambient glow */}
             <div
                 aria-hidden="true"

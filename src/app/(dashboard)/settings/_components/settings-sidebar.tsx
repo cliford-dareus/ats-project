@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Building2, ChevronRight, KeyRound, Puzzle, SettingsIcon, Webhook } from 'lucide-react';
+import { Building2, ChevronRight, CreditCard, KeyRound, Puzzle, SettingsIcon, Webhook } from 'lucide-react';
 import { motion, } from 'framer-motion';
 import { usePathname, useRouter } from 'next/navigation';
 import { cn } from '@/lib/utils';
@@ -14,6 +14,11 @@ const settingsData = [
         title: "Organization Profile",
         url: "/settings/organization",
         icon: Building2
+    },
+    {
+        title: "Billing",
+        url: "/settings/billing",
+        icon: CreditCard
     },
     {
         title: "General Settings",

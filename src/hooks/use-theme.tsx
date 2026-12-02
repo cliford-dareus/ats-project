@@ -26,35 +26,46 @@ export function ThemeProvider({
     children,
     defaultTheme = 'light',
     storageKey = 'theme',
-    ...props
-}: ThemeProviderProps & React.HTMLAttributes<HTMLDivElement>) {
-    const [theme, setTheme] = useState<Theme>(defaultTheme);
-
-    useEffect(() => {
-        const stored = localStorage.getItem(storageKey) as Theme | null;
-        if (stored) {
-            setTheme(stored);
-        } else if (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-            setTheme('dark');
+}: ThemeProviderProps) {
+    const [theme, setTheme] = useState<Theme>(() => {
+        if (typeof window === 'undefined') {
+            return defaultTheme;
         }
-    }, [storageKey]);
+
+        try {
+            const stored = localStorage.getItem(storageKey);
+            if (stored === 'light' || stored === 'dark') {
+                return stored;
+            }
+
+            return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : defaultTheme;
+        } catch {
+            return defaultTheme;
+        }
+    });
 
     useEffect(() => {
         const root = document.documentElement;
         root.classList.remove('light', 'dark');
         root.classList.add(theme);
+        root.style.colorScheme = theme;
     }, [theme]);
 
     const value = {
         theme,
         setTheme: (t: Theme) => {
-            localStorage.setItem(storageKey, t);
+            try {
+                localStorage.setItem(storageKey, t);
+            } catch {
+                setTheme(t);
+                return;
+            }
             setTheme(t);
         },
     };
 
     return (
-        <ThemeProviderContext.Provider {...props} value={value}>
+        <ThemeProviderContext.Provider value={value}>
             {children}
         </ThemeProviderContext.Provider>
     );

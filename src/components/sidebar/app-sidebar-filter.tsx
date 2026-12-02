@@ -165,7 +165,7 @@ const AppSidebarFilter = ({config}: Props) => {
                                 type="button"
                                 aria-expanded={open}
                                 className={cn(
-                                    "flex w-full justify-between items-center px-3 py-1.5 text-sm border border-zinc-200 rounded-lg bg-white shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all",
+                                    "flex w-full justify-between items-center px-3 py-1.5 text-sm border border-zinc-200 rounded-lg bg-white shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-ring/30 transition-all",
                                     !locationInput && "text-muted-foreground"
                                 )}
                             >
@@ -254,8 +254,8 @@ export const FilterGroup: React.FC<FilterGroupProps> = ({
                                 exit={{opacity: 0, height: 0}}
                                 onClick={() => onToggle(value)}
                                 className={`w-full flex items-center justify-between px-2 py-1 rounded-xl text-[13px] transition-all duration-200 group ${isSelected
-                                    ? "bg-black text-white shadow-md shadow-blue-200"
-                                    : "text-slate-600 hover:bg-slate-100/80 hover:text-slate-900"
+                                    ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
+                                    : "text-slate-600 hover:bg-accent hover:text-slate-900"
                                 }`}
                             >
                                 <div className="flex items-center gap-2.5">
@@ -269,7 +269,7 @@ export const FilterGroup: React.FC<FilterGroupProps> = ({
                                 <div className="flex items-center gap-2">
                                     {typeof item === 'object' && item.count !== undefined && (
                                         <span
-                                            className={`text-[10px] font-bold px-1 py-0.5 rounded-md ${isSelected ? "bg-blue-500 text-white" : "bg-slate-100 text-slate-500"
+                                            className={`text-[10px] font-bold px-1 py-0.5 rounded-md ${isSelected ? "bg-primary/80 text-primary-foreground" : "bg-slate-100 text-slate-500"
                                             }`}>
                                             {item.count}
                                         </span>

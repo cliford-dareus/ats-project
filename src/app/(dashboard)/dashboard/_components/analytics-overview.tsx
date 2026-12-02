@@ -49,7 +49,7 @@ const AnalyticsOverview = ({ data, range, onRangeChange, className }: Props) => 
                             <SelectTrigger>
                                 <SelectValue />
                             </SelectTrigger>
-                            <SelectContent className="bg-card border border-border rounded-xl px-4 py-2 text-[11px] font-bold text-muted-foreground focus:outline-none focus:ring-4 focus:ring-blue-500/5 transition-all cursor-pointer uppercase tracking-widest">
+                            <SelectContent className="bg-card border border-border rounded-xl px-4 py-2 text-[11px] font-bold text-muted-foreground focus:outline-none focus:ring-4 focus:ring-ring/5 transition-all cursor-pointer uppercase tracking-widest">
                                 <SelectItem value="7d">Last 7 Days</SelectItem>
                                 <SelectItem value="30d">Last 30 Days</SelectItem>
                             </SelectContent>
@@ -63,37 +63,39 @@ const AnalyticsOverview = ({ data, range, onRangeChange, className }: Props) => 
                         <AreaChart data={data.applications}>
                             <defs>
                                 <linearGradient id="colorValue" x1="0" y1="0" x2="0" y2="1">
-                                    <stop offset="5%" stopColor="#00b9cb" stopOpacity={0.2} />
-                                    <stop offset="95%" stopColor="#00b9cb" stopOpacity={0} />
+                                    <stop offset="5%" stopColor="hsl(var(--primary))" stopOpacity={0.2} />
+                                    <stop offset="95%" stopColor="hsl(var(--primary))" stopOpacity={0} />
                                 </linearGradient>
                             </defs>
-                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f0f0f0" />
+                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
                             <XAxis
                                 dataKey="date"
                                 axisLine={false}
                                 tickLine={false}
-                                tick={{ fontSize: 10, fontWeight: 800, fill: '#25273c', opacity: 0.4 }}
+                                tick={{ fontSize: 10, fontWeight: 800, fill: 'hsl(var(--muted-foreground))', opacity: 0.7 }}
                                 dy={15}
                             />
                             <YAxis
                                 axisLine={false}
                                 tickLine={false}
-                                tick={{ fontSize: 10, fontWeight: 800, fill: '#25273c', opacity: 0.4 }}
+                                tick={{ fontSize: 10, fontWeight: 800, fill: 'hsl(var(--muted-foreground))', opacity: 0.7 }}
                             />
                             <Tooltip
                                 contentStyle={{
                                     borderRadius: '24px',
-                                    border: '1px solid #F1F5F9',
+                                    border: '1px solid hsl(var(--border))',
+                                    backgroundColor: 'hsl(var(--popover))',
+                                    color: 'hsl(var(--popover-foreground))',
                                     boxShadow: '0 20px 25px -5px rgb(0 0 0 / 0.1)',
                                     padding: '16px'
                                 }}
-                                itemStyle={{ fontSize: '12px', fontWeight: '800', color: '#1E293B' }}
-                                labelStyle={{ fontSize: '10px', fontWeight: '800', color: '#94A3B8', marginBottom: '4px', textTransform: 'uppercase' }}
+                                itemStyle={{ fontSize: '12px', fontWeight: '800', color: 'hsl(var(--popover-foreground))' }}
+                                labelStyle={{ fontSize: '10px', fontWeight: '800', color: 'hsl(var(--muted-foreground))', marginBottom: '4px', textTransform: 'uppercase' }}
                             />
                             <Area
                                 type="monotone"
                                 dataKey="count"
-                                stroke="#00b9cb"
+                                stroke="hsl(var(--primary))"
                                 strokeWidth={4}
                                 fillOpacity={1}
                                 fill="url(#colorValue)"

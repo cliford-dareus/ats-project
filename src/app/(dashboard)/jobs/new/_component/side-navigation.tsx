@@ -84,13 +84,13 @@ const SideNavigation = () => {
                             >
                                 <div className={cn("flex items-center gap-3 px-3 py-2.5 rounded-lg text-left transition-colors min-w-[170px] lg:min-w-0 lg:w-full cursor-pointer",
                                     isActive
-                                        ? 'bg-blue-50/80 text-blue-900'
+                                        ? 'bg-primary/10 text-primary'
                                         : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
                                 )}>
                                     <div className={cn(
                                         "w-7 h-7 rounded-md flex items-center justify-center shrink-0 border text-xs font-mono tabular-nums transition-colors",
                                         isActive
-                                            ? "bg-blue-500 border-blue-500 text-white"
+                                            ? "bg-primary border-primary text-primary-foreground"
                                             : isCompleted
                                                 ? "bg-green-500 border-green-500 text-white"
                                                 : isAccessible
@@ -127,7 +127,7 @@ const SideNavigation = () => {
                 </div>
                 <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
                     <div
-                        className="h-full bg-blue-700 transition-all duration-300"
+                        className="h-full bg-primary transition-all duration-300"
                         style={{width: `${((currentStep + 1) / steps.length) * 100}%`}}
                     />
                 </div>

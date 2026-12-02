@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// server/checkr.ts — Checkr API v1 client (server-only).
+// Checkr API v1 client (server-only).
 //
 // Auth: HTTP Basic with the API key as the username and an empty password
 // (`Authorization: Basic base64(key + ":")`). There is no Bearer scheme

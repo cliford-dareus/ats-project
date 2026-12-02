@@ -177,7 +177,7 @@ const ReportGenerator = () => {
                                             className={cn(
                                                 "p-3 border rounded-lg cursor-pointer transition-colors",
                                                 selectedReportType === type.id
-                                                    ? "border-blue-500 bg-blue-50"
+                                                    ? "border-primary bg-primary/10"
                                                     : "border-gray-200 hover:border-gray-300"
                                             )}
                                             onClick={() => setSelectedReportType(type.id)}

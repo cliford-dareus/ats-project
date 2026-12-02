@@ -4,6 +4,7 @@
 
 @layer base {
     :root {
+        color-scheme: light;
         /* ====================== Base ====================== */
         --background: 210 20% 98%;
         /* #FCFDFC - Very light bg */
@@ -52,6 +53,7 @@
         /* Coral */
         --sidebar-accent-foreground: 0 0% 100%;
         --sidebar-border: 214 32% 91%;
+        --sidebar-ring: 182 51% 38%;
 
         /* ====================== Success & Warning ====================== */
         --success: 142 71% 45%;
@@ -77,8 +79,10 @@
     }
 
     .dark {
+        color-scheme: dark;
+
         /* ====================== Base ====================== */
-        --background: 210 20% 6%;
+        --background: 240 12.5% 3.14%;
         /* Very dark bg */
         --foreground: 210 20% 96%;
 
@@ -113,7 +117,7 @@
         --ring: 182 51% 42%;
 
         /* ====================== Sidebar (Dark version) ====================== */
-        --sidebar-background: 210 20% 6%;
+        --sidebar-background: 240 12.5% 6.27%;
         --sidebar-foreground: 210 20% 96%;
         --sidebar-primary: 182 51% 42%;
         --sidebar-primary-foreground: 0 0% 100%;
@@ -165,5 +169,96 @@
         /* IE and Edge */
         scrollbar-width: none;
         /* Firefox */
+    }
+
+    .app-theme [class~="bg-white"] {
+        background-color: hsl(var(--card));
+    }
+
+    .app-theme [class~="bg-gray-50"],
+    .app-theme [class~="bg-gray-100"],
+    .app-theme [class~="bg-zinc-50"],
+    .app-theme [class~="bg-zinc-100"],
+    .app-theme [class~="bg-slate-50"],
+    .app-theme [class~="bg-slate-100"],
+    .app-theme [class~="bg-slate-50/50"] {
+        background-color: hsl(var(--muted));
+    }
+
+    .app-theme [class~="bg-gray-200"],
+    .app-theme [class~="bg-zinc-200"],
+    .app-theme [class~="bg-slate-200"] {
+        background-color: hsl(var(--secondary));
+    }
+
+    .app-theme [class~="text-black"],
+    .app-theme [class~="text-gray-900"],
+    .app-theme [class~="text-gray-800"],
+    .app-theme [class~="text-gray-700"],
+    .app-theme [class~="text-zinc-900"],
+    .app-theme [class~="text-zinc-800"],
+    .app-theme [class~="text-zinc-700"],
+    .app-theme [class~="text-slate-900"],
+    .app-theme [class~="text-slate-800"],
+    .app-theme [class~="text-slate-700"] {
+        color: hsl(var(--foreground));
+    }
+
+    .app-theme [class~="text-gray-600"],
+    .app-theme [class~="text-gray-500"],
+    .app-theme [class~="text-gray-400"],
+    .app-theme [class~="text-zinc-600"],
+    .app-theme [class~="text-zinc-500"],
+    .app-theme [class~="text-zinc-400"],
+    .app-theme [class~="text-slate-600"],
+    .app-theme [class~="text-slate-500"],
+    .app-theme [class~="text-slate-400"],
+    .app-theme [class~="text-slate-300"] {
+        color: hsl(var(--muted-foreground));
+    }
+
+    .app-theme [class~="border-white"],
+    .app-theme [class~="border-gray-50"],
+    .app-theme [class~="border-gray-100"],
+    .app-theme [class~="border-gray-200"],
+    .app-theme [class~="border-gray-300"],
+    .app-theme [class~="border-zinc-50"],
+    .app-theme [class~="border-zinc-100"],
+    .app-theme [class~="border-zinc-200"],
+    .app-theme [class~="border-zinc-300"],
+    .app-theme [class~="border-slate-50"],
+    .app-theme [class~="border-slate-100"],
+    .app-theme [class~="border-slate-200"],
+    .app-theme [class~="border-slate-300"] {
+        border-color: hsl(var(--border));
+    }
+
+    .app-theme [class~="ring-slate-100"],
+    .app-theme [class~="ring-slate-200"] {
+        --tw-ring-color: hsl(var(--border));
+    }
+
+    .app-theme [class~="hover:bg-gray-50"]:hover,
+    .app-theme [class~="hover:bg-gray-100"]:hover,
+    .app-theme [class~="hover:bg-zinc-50"]:hover,
+    .app-theme [class~="hover:bg-zinc-100"]:hover,
+    .app-theme [class~="hover:bg-slate-50"]:hover,
+    .app-theme [class~="hover:bg-slate-100"]:hover {
+        background-color: hsl(var(--accent));
+    }
+
+    .app-theme [class~="hover:border-gray-300"]:hover,
+    .app-theme [class~="hover:border-zinc-300"]:hover,
+    .app-theme [class~="hover:border-slate-200"]:hover {
+        border-color: hsl(var(--border));
+    }
+
+    .app-theme [class~="hover:text-gray-700"]:hover,
+    .app-theme [class~="hover:text-gray-900"]:hover,
+    .app-theme [class~="hover:text-zinc-700"]:hover,
+    .app-theme [class~="hover:text-zinc-900"]:hover,
+    .app-theme [class~="hover:text-slate-600"]:hover,
+    .app-theme [class~="hover:text-slate-900"]:hover {
+        color: hsl(var(--foreground));
     }
 }

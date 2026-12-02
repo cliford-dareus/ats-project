@@ -23,6 +23,7 @@ export type Permission =
     | "report:generate"
     | "settings:manage"
     | "plugin:manage"
+    | "billing:manage"
     | "member:invite"
     | "member:manage"
     | "member:view"
@@ -37,7 +38,7 @@ export const ROLE_PERMISSIONS: Record<string, Permission[]> = {
         "interview:schedule", "interview:view", "interview:cancel",
         "communication:view", "communication:send", "communication:manage",
         "report:view", "report:generate",
-        "settings:manage", "plugin:manage",
+        "settings:manage", "plugin:manage", "billing:manage",
         "member:invite", "member:manage", "member:view",
     ],
     "org:recruiter": [
@@ -67,6 +68,6 @@ export const ROLE_PERMISSIONS: Record<string, Permission[]> = {
     ],
 };
 
-export const role_has_permission = async (role: string, permission: Permission) => { 
+export const role_has_permission = async (role: string, permission: Permission) => {
     return ROLE_PERMISSIONS[role]?.includes(permission) ?? false;
 };

@@ -13,7 +13,7 @@
 // as it is in the dashboard.
 // ─────────────────────────────────────────────────────────────────────────────
 import { db } from "@/drizzle/db";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, lt, or, sql } from "drizzle-orm";
 import {
     applications,
     candidates,
@@ -98,6 +98,68 @@ export async function db_revoke_org_api_key(
             ),
         );
     return (result[0]?.affectedRows ?? 0) > 0;
+}
+
+/**
+ * Count the org's ACTIVE keys — non-revoked and not expired. These are
+ * the keys that consume plan slots: a revoked or expired key can never
+ * authenticate again, so it must not block creating or using a live
+ * key. Used by the create action's plan-limit check.
+ */
+export async function db_count_active_api_keys(
+    orgId: string,
+    now: Date = new Date(),
+): Promise<number> {
+    const [row] = await db
+        .select({ count: sql<number>`count(*)` })
+        .from(org_api_keys)
+        .where(
+            and(
+                eq(org_api_keys.organization, orgId),
+                isNull(org_api_keys.revoked_at),
+                or(
+                    isNull(org_api_keys.expires_at),
+                    gt(org_api_keys.expires_at, now),
+                ),
+            ),
+        );
+    return Number(row?.count ?? 0);
+}
+
+/**
+ * Rank of one key among the org's active keys: how many active keys
+ * were created BEFORE it (created_at, then id as the tiebreak). The
+ * auth path compares this rank against the plan's api_keys limit —
+ * on downgrade the OLDEST keys keep working and keys ranked at or
+ * beyond the limit are rejected.
+ */
+export async function db_count_active_api_keys_before(
+    orgId: string,
+    createdAt: Date,
+    id: number,
+    now: Date = new Date(),
+): Promise<number> {
+    const [row] = await db
+        .select({ count: sql<number>`count(*)` })
+        .from(org_api_keys)
+        .where(
+            and(
+                eq(org_api_keys.organization, orgId),
+                isNull(org_api_keys.revoked_at),
+                or(
+                    isNull(org_api_keys.expires_at),
+                    gt(org_api_keys.expires_at, now),
+                ),
+                or(
+                    lt(org_api_keys.created_at, createdAt),
+                    and(
+                        eq(org_api_keys.created_at, createdAt),
+                        lt(org_api_keys.id, id),
+                    ),
+                ),
+            ),
+        );
+    return Number(row?.count ?? 0);
 }
 
 /** Best-effort last-used stamp. Callers must never fail a request on this. */

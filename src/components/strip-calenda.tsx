@@ -54,19 +54,19 @@ const StripCalendar: React.FC<{ interviews: UpcomingInterview[] }> = ({ intervie
                                 whileTap={{ scale: 0.95 }}
                                 onClick={() => setSelectedDate(date)}
                                 className={`flex-shrink-0 py-2  px-1 rounded-[2rem] flex flex-col items-center justify-center gap-1 transition-all duration-300 border-2 ${isSelected
-                                        ? 'bg-primary  text-white border shadow-xl shadow-blue-200'
+                                        ? 'bg-primary text-primary-foreground border shadow-xl shadow-primary/20'
                                         : 'bg-white border-slate-100 text-slate-400 hover:border-slate-200'
                                     }`}
                             >
                                 <span
-                                    className={`text-[10px] font-black uppercase tracking-widest ${isSelected ? 'text-blue-100' : 'text-slate-400'}`}>
+                                    className={`text-[10px] font-black uppercase tracking-widest ${isSelected ? 'text-primary-foreground' : 'text-slate-400'}`}>
                                     {date.toLocaleDateString('en-US', { weekday: 'short' })}
                                 </span>
                                 <span className="font-black tracking-tighter">
                                     {date.getDate()}
                                 </span>
                                 {hasInterviews && (
-                                    <div className="w-1.5 h-1.5 rounded-full bg-blue-500" />
+                                    <div className="w-1.5 h-1.5 rounded-full bg-primary" />
                                 )}
                             </motion.button>
                         );
@@ -93,7 +93,7 @@ const StripCalendar: React.FC<{ interviews: UpcomingInterview[] }> = ({ intervie
                                 className="col-span-full bg-white rounded-md flex gap-2 hover:bg-muted transition-colors"
                             >
                                 <div
-                                    className="flex flex-col items-center justify-center w-14 h-14 rounded-md shadow-inner flex-shrink-0 bg-blue-100">
+                                    className="flex flex-col items-center justify-center w-14 h-14 rounded-md shadow-inner flex-shrink-0 bg-primary/10">
                                     <span className="font-black">{new Date(interview.time).getDate()}</span>
                                     <span
                                         className="text-xs uppercase">{new Date(interview.time).toLocaleDateString('en-US', { weekday: 'short' })}</span>
