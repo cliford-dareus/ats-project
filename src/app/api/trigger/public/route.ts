@@ -18,7 +18,7 @@ import { NextRequest, NextResponse } from "next/server";
 // ── DB import — replace with your actual query ────────────────────────────────
 import { db } from "@/drizzle/db";
 import { eq, and, isNull } from "drizzle-orm";
-import { job_listings, organization, applications } from "@/drizzle/schema";
+import { job_listings, organization, applications, candidates } from "@/drizzle/schema";
 import { ATSContext } from "@/types";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -61,7 +61,8 @@ const PublicContextSchema = z.object({
         job_description: z.string().min(1).optional(),
         department: z.string().default(""),
     }).optional(),
-    settings: z.record(z.unknown()).default({}),
+    // Settings allowlist: only applicationId may cross this boundary.
+    settings: z.object({ applicationId: z.number().int().positive().optional() }).strip().default({}),
 });
 
 const RequestSchema = z.object({
@@ -242,10 +243,38 @@ export async function POST(req: NextRequest) {
         );
     }
 
-    // ── 5b. Verify the application belongs to this org + job (when supplied) ──
+    // ── 5b. Resolve the candidate from the DB (event id, org-scoped) ─────
+    // The queued context's candidate is rebuilt from this row below —
+    // caller-supplied candidate name/email are never forwarded.
+    const eventCandidateId = Number(event.candidateId);
+    if (!Number.isInteger(eventCandidateId) || eventCandidateId <= 0) {
+        return NextResponse.json(
+            { error: "Candidate not found" },
+            { status: 404, headers: cors },
+        );
+    }
+    const [candidate] = await db
+        .select({ id: candidates.id, name: candidates.name, email: candidates.email })
+        .from(candidates)
+        .where(and(eq(candidates.id, eventCandidateId), eq(candidates.organization, org.orgId), isNull(candidates.deleted_at)))
+        .limit(1);
+    if (!candidate) {
+        return NextResponse.json(
+            { error: "Candidate not found" },
+            { status: 404, headers: cors },
+        );
+    }
+    if (context.candidate?.id && context.candidate.id !== candidate.id) {
+        return NextResponse.json(
+            { error: "Candidate mismatch" },
+            { status: 422, headers: cors },
+        );
+    }
+
+    // ── 5c. Verify the application belongs to this org + job (when supplied) ──
     if (event.applicationId) {
         const [application] = await db
-            .select({ id: applications.id })
+            .select({ id: applications.id, candidate: applications.candidate })
             .from(applications)
             .where(and(
                 eq(applications.id, event.applicationId),
@@ -261,14 +290,20 @@ export async function POST(req: NextRequest) {
                 { status: 404, headers: cors },
             );
         }
+        if (application.candidate !== candidate.id) {
+            return NextResponse.json(
+                { error: "Candidate mismatch" },
+                { status: 422, headers: cors },
+            );
+        }
     }
 
     // ── 6. Build context — orgId comes from DB, not client ────────────────────
     const atsContext: ATSContext = {
         organization_id: org.orgId,          // ← from DB lookup, never from request body
         user_id: "system",           // no user on public pages
-        // jobId: context.jobId,
-        candidate: context.candidate,
+        // DB row only — never the caller's candidate fields.
+        candidate: { id: candidate.id, name: candidate.name, email: candidate.email },
         job: job,
         settings: context.settings,
     };

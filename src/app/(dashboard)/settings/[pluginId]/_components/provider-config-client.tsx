@@ -44,7 +44,7 @@ const WORKFLOW_LABELS: Record<string, { label: string; description: string; colo
     },
     hybrid: {
         label: "Hybrid",
-        description: "Some parts run automatically; others require a deliberate recruiter action.",
+        description: "Some parts run automatically when toggled on or when an automation rule fires them; others require a deliberate recruiter action. Nothing posts on a stage change unless an automation rule fires it.",
         color: "bg-purple-500/10 text-purple-400 border-purple-500/30",
     },
 };

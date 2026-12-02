@@ -29,8 +29,12 @@
 // on each path.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { normalize_phone_e164, sendTwilioSms } from "@/server/twilio";
+import { and, desc, eq } from "drizzle-orm";
+import { db } from "@/drizzle/db";
+import { sms_messages } from "@/drizzle/schema";
+import { normalize_phone_e164, sendTwilioSms, TwilioApiError } from "@/server/twilio";
 import { db_get_sms_consent } from "@/server/queries/drizzle/twilio-queries";
+import { DO_NOT_CONTACT_MESSAGE, is_application_contactable } from "./org-asserts";
 
 /** Twilio's per-message text limit (concatenated SMS). Longer bodies are
  * refused with a clear error rather than silently truncated. */
@@ -120,18 +124,65 @@ export type SentSms = {
     to: string;
     from: string;
     status: string;
+    /** sms_messages ledger row id (null only if the ledger write failed). */
+    smsMessageId: number | null;
 };
 
+async function insert_sms_message(values: {
+    applicationId: number;
+    candidateId: number;
+    orgId: string;
+    toPhone: string;
+    fromPhone?: string | null;
+    body: string;
+    twilioSid?: string | null;
+    status?: string | null;
+    errorMessage?: string | null;
+    sentBy?: string | null;
+}): Promise<number | null> {
+    try {
+        const [result] = await db.insert(sms_messages).values({
+            application_id: values.applicationId,
+            candidate_id: values.candidateId,
+            organization: values.orgId,
+            to_phone: values.toPhone.slice(0, 32),
+            from_phone: values.fromPhone ?? null,
+            body: values.body,
+            twilio_sid: values.twilioSid ?? null,
+            status: values.status ?? null,
+            error_message: values.errorMessage ?? null,
+            sent_by: values.sentBy ?? null,
+        });
+        return result.insertId ?? null;
+    } catch (error) {
+        // The ledger write must not mask the send outcome.
+        console.error("[Twilio] Failed to record sms_messages row:", error);
+        return null;
+    }
+}
+
 /**
- * Text one candidate. Throws (never silently skips) when Twilio is not
- * connected, the candidate is missing, consent is absent or revoked,
- * the phone is unusable, the message is too long, or Twilio rejects
- * the send. TwilioApiError carries Twilio's real error.
+ * Text one candidate. Throws (never silently skips) when the
+ * application is do-not-contact, Twilio is not connected, the
+ * candidate is missing, consent is absent/revoked or bound to a
+ * different phone number, the phone is unusable, the message is too
+ * long, or Twilio rejects the send. TwilioApiError carries Twilio's
+ * real error. Every attempt that reaches a resolved candidate
+ * writes an sms_messages ledger row — success, Twilio failure, and
+ * gate refusals alike.
+ *
+ * Consent is phone-bound: when the consent row carries phone_e164
+ * and the candidate's current phone normalizes differently, the
+ * send refuses until consent is re-recorded. Legacy consents
+ * without phone_e164 (recorded before the column existed) still
+ * send; the next consent record stamps the binding.
  */
 export async function send_candidate_sms(input: {
     orgId: string;
     candidateId: number;
+    applicationId: number;
     message: string;
+    sentBy?: string;
 }): Promise<SentSms> {
     const message = input.message?.trim();
     if (!message) {
@@ -143,53 +194,162 @@ export async function send_candidate_sms(input: {
         );
     }
 
-    const config = await loadTwilioOrgConfig(input.orgId);
-    if (!config) {
-        throw new Error(
-            "Twilio SMS is not connected for this organization. Connect it in Settings → Twilio first (Account SID + Auth Token + sender number).",
-        );
-    }
-
     const candidate = await loadCandidateSmsTarget(input.candidateId, input.orgId);
     if (!candidate) {
         throw new Error("Cannot send SMS: candidate not found in this organization");
+    }
+
+    const to = normalize_phone_e164(candidate.phone);
+    const ledgerBase = {
+        applicationId: input.applicationId,
+        candidateId: candidate.id,
+        orgId: input.orgId,
+        toPhone: to || (candidate.phone ?? "").slice(0, 32),
+        body: message,
+        sentBy: input.sentBy ?? null,
+    };
+    const refuse = async (errorMessage: string): Promise<never> => {
+        await insert_sms_message({ ...ledgerBase, errorMessage });
+        throw new Error(errorMessage);
+    };
+
+    if (!(await is_application_contactable(input.applicationId, input.orgId))) {
+        await refuse(`Cannot send SMS: ${DO_NOT_CONTACT_MESSAGE}`);
+    }
+
+    const config = await loadTwilioOrgConfig(input.orgId);
+    if (!config) {
+        await refuse(
+            "Twilio SMS is not connected for this organization. Connect it in Settings → Twilio first (Account SID + Auth Token + sender number).",
+        );
     }
 
     // Consent gate — a missing row and an opted_out row both refuse.
     // The message names which one it was so the recruiter knows the fix.
     const consent = await db_get_sms_consent(candidate.id, input.orgId);
     if (!consent) {
-        throw new Error(
+        await refuse(
             `Cannot send SMS: ${candidate.name} has not consented to text messages — no message sent. Record consent on the application page first.`,
         );
     }
-    if (consent.status !== "consented") {
-        throw new Error(
+    if (consent!.status !== "consented") {
+        await refuse(
             `Cannot send SMS: ${candidate.name} has opted out of text messages — no message sent.`,
         );
     }
+    if (consent!.phone_e164 && consent!.phone_e164 !== to) {
+        await refuse(
+            `Cannot send SMS: ${candidate.name}'s SMS consent was recorded for a different phone number — re-record consent for the current number before texting.`,
+        );
+    }
 
-    const to = normalize_phone_e164(candidate.phone);
     if (!to) {
-        throw new Error(
+        await refuse(
             `Cannot send SMS: ${candidate.name}'s phone number "${candidate.phone}" is not a valid phone number (Twilio needs E.164, e.g. +13055550100) — fix it on the candidate record first.`,
         );
     }
 
-    // A TwilioApiError propagates with Twilio's real message.
-    const sent = await sendTwilioSms(config.accountSid, config.authToken, {
-        to,
-        from: config.fromNumber,
-        body: message,
-    });
+    try {
+        const sent = await sendTwilioSms(config!.accountSid, config!.authToken, {
+            to: to!,
+            from: config!.fromNumber,
+            body: message,
+        });
+        const smsMessageId = await insert_sms_message({
+            ...ledgerBase,
+            fromPhone: config!.fromNumber,
+            twilioSid: sent.sid,
+            status: sent.status,
+        });
+        console.log(
+            `[Twilio] SMS sent → ${candidate.name} (${to}) via ${config!.fromNumber} (SID ${sent.sid}, status ${sent.status})`,
+        );
+        return {
+            messageSid: sent.sid,
+            to: to!,
+            from: config!.fromNumber,
+            status: sent.status,
+            smsMessageId,
+        };
+    } catch (error) {
+        const detail = error instanceof TwilioApiError ? error.detail : (error as Error).message;
+        await insert_sms_message({
+            ...ledgerBase,
+            fromPhone: config!.fromNumber,
+            errorMessage: detail,
+        });
+        throw error;
+    }
+}
 
-    console.log(
-        `[Twilio] SMS sent → ${candidate.name} (${to}) via ${config.fromNumber} (SID ${sent.sid}, status ${sent.status})`,
-    );
+// ── SMS history / status refresh ─────────────────────────────────────────
+
+export type SmsMessageRow = {
+    id: number;
+    applicationId: number;
+    candidateId: number;
+    toPhone: string;
+    fromPhone: string | null;
+    body: string;
+    twilioSid: string | null;
+    status: string | null;
+    errorMessage: string | null;
+    sentBy: string | null;
+    createdAt: Date;
+    updatedAt: Date;
+};
+
+function to_sms_message_row(row: typeof sms_messages.$inferSelect): SmsMessageRow {
     return {
-        messageSid: sent.sid,
-        to,
-        from: config.fromNumber,
-        status: sent.status,
+        id: row.id,
+        applicationId: row.application_id,
+        candidateId: row.candidate_id,
+        toPhone: row.to_phone,
+        fromPhone: row.from_phone,
+        body: row.body,
+        twilioSid: row.twilio_sid,
+        status: row.status,
+        errorMessage: row.error_message,
+        sentBy: row.sent_by,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
     };
+}
+
+/** SMS history for one application, newest first. */
+export async function list_sms_messages(orgId: string, applicationId: number): Promise<SmsMessageRow[]> {
+    const rows = await db
+        .select()
+        .from(sms_messages)
+        .where(
+            and(
+                eq(sms_messages.organization, orgId),
+                eq(sms_messages.application_id, applicationId),
+            ),
+        )
+        .orderBy(desc(sms_messages.created_at), desc(sms_messages.id))
+        .limit(100);
+    return rows.map(to_sms_message_row);
+}
+
+export async function get_sms_message(orgId: string, smsMessageId: number): Promise<SmsMessageRow | null> {
+    const [row] = await db
+        .select()
+        .from(sms_messages)
+        .where(and(eq(sms_messages.id, smsMessageId), eq(sms_messages.organization, orgId)))
+        .limit(1);
+    return row ? to_sms_message_row(row) : null;
+}
+
+export async function update_sms_message_status(
+    orgId: string,
+    smsMessageId: number,
+    status: string,
+    errorMessage?: string | null,
+): Promise<SmsMessageRow | null> {
+    await db
+        .update(sms_messages)
+        .set({ status, ...(errorMessage !== undefined ? { error_message: errorMessage } : {}) })
+        .where(and(eq(sms_messages.id, smsMessageId), eq(sms_messages.organization, orgId)));
+    return get_sms_message(orgId, smsMessageId);
 }

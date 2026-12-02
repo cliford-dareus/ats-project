@@ -26,18 +26,27 @@ export const create_notifications_db = async (
     );
 };
 
-export const get_notifications_db = async (orgId: string, userId: string, limit = 20) => {
+export const get_notifications_db = async (
+    orgId: string,
+    userId: string,
+    options: { limit?: number; offset?: number } = {},
+) => {
     await mongodb();
-    const [items, unread] = await Promise.all([
+    const limit = Math.min(Math.max(options.limit ?? 20, 1), 100);
+    const offset = Math.max(options.offset ?? 0, 0);
+    const [items, unread, total] = await Promise.all([
         Notification.find({ organization_id: orgId, user_id: userId })
             .sort({ createdAt: -1 })
+            .skip(offset)
             .limit(limit)
             .lean<Array<Record<string, unknown>>>(),
         Notification.countDocuments({ organization_id: orgId, user_id: userId, read_at: null }),
+        Notification.countDocuments({ organization_id: orgId, user_id: userId }),
     ]);
 
     return {
         unread,
+        total,
         items: items.map((n) => ({
             _id: String(n._id),
             kind: n.kind as NotificationKind,

@@ -1,5 +1,6 @@
 import React from "react";
-import { Briefcase, Calendar, ExternalLink, Mail, MapPin, MessageSquare } from "lucide-react";
+import { Briefcase, Calendar, ExternalLink, Mail, MapPin, MessageCircle, MessageSquare, MessageSquareText } from "lucide-react";
+import Link from "next/link";
 import { auth } from "@clerk/nextjs/server";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { get_candidate_by_id_action } from "@/server/actions/candidates-actions";
@@ -10,6 +11,10 @@ import type { CandidateScheduleOption } from "@/app/(dashboard)/candidates/[cand
 import { get_candidate_details } from "@/server/queries/mongo/candidate-details";
 import { get_candidate_notes } from "@/server/queries/mongo/note";
 import { cn } from "@/lib/utils";
+import { get_candidate_timeline_action, type TimelineEntry } from "@/server/actions/communication-actions";
+import { hasPermission } from "@/server/permissions";
+import { db_get_sms_consent } from "@/server/queries/drizzle/twilio-queries";
+import { db_get_whatsapp_consent, toWhatsappConsentState } from "@/server/queries/drizzle/whatsapp-queries";
 import { format } from "date-fns";
 
 type Props = {
@@ -129,6 +134,56 @@ const Page = async ({ params }: Props) => {
         }
     }
 
+    // Communication timeline + channel consent badges
+    // (communication:view for the timeline; consent reads are
+    // org-scoped queries keyed by the session org). A consent-table
+    // failure (migration not run) hides the badges rather than
+    // claiming "Not recorded".
+    const canViewCommunication = await hasPermission("communication:view");
+    let timelineEntries: TimelineEntry[] | null = [];
+    if (canViewCommunication) {
+        try {
+            timelineEntries = await get_candidate_timeline_action(Number(candidateId), { limit: 50 });
+        } catch (err) {
+            console.error("[candidate] Failed to load communication timeline:", err);
+            timelineEntries = null;
+        }
+    }
+    let smsConsentLabel: string | null = null;
+    let whatsappConsentLabel: string | null = null;
+    if (orgId) {
+        try {
+            const smsRow = await db_get_sms_consent(Number(candidateId), orgId);
+            smsConsentLabel = !smsRow
+                ? "Not recorded"
+                : smsRow.status === "consented"
+                    ? "Consented"
+                    : "Opted out";
+        } catch (err) {
+            console.error("[candidate] Failed to load SMS consent:", err);
+        }
+        try {
+            const whatsappRow = await db_get_whatsapp_consent(Number(candidateId), orgId);
+            whatsappConsentLabel = !whatsappRow
+                ? "Not recorded"
+                : toWhatsappConsentState(whatsappRow).hasConsent
+                    ? "Consented"
+                    : "Opted out";
+        } catch (err) {
+            console.error("[candidate] Failed to load WhatsApp consent:", err);
+        }
+    }
+
+    // "Applied" is the earliest application date when the candidate has
+    // applications; with none, the candidate row's own creation date is
+    // labeled "Added" instead of pretending they applied then.
+    const applicationDates = (candidate.application ?? [])
+        .map((app) => (app.created_at ? new Date(app.created_at).getTime() : NaN))
+        .filter((time) => !Number.isNaN(time));
+    const appliedLabel = applicationDates.length > 0
+        ? `Applied ${format(new Date(Math.min(...applicationDates)), 'MMM d, yyyy')}`
+        : `Added ${format(candidate.candidate?.created_at ?? new Date(), 'MMM d, yyyy')}`;
+
     // The candidate row has no role/rating columns, and the Mongo details
     // doc carries no current_role/title/rating either — so the headline
     // comes from the most recent experience entry, or is omitted entirely
@@ -150,7 +205,6 @@ const Page = async ({ params }: Props) => {
                         <Avatar className="w-14 h-14">
                             <AvatarFallback>{initialsFor(candidate.candidate?.name)}</AvatarFallback>
                         </Avatar>
-                        <div className="absolute -bottom-1 -right-1 w-5 h-5 bg-emerald-500 border-2 border-white rounded-full" title="Active Applicant" />
                     </div>
 
                     <div className="space-y-2">
@@ -184,31 +238,56 @@ const Page = async ({ params }: Props) => {
 
                             <span className="flex items-center gap-1 text-muted-foreground">
                                 <Calendar className="w-3.5 h-3.5 text-muted-foreground" />
-                                Applied {format(candidate.candidate?.created_at ?? new Date(), 'MMM d, yyyy')}
+                                {appliedLabel}
                             </span>
                         </div>
                     </div>
                 </div>
 
+                {/* Channel consent badges */}
+                {(smsConsentLabel || whatsappConsentLabel) && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
+                        {smsConsentLabel && (
+                            <span className={cn(
+                                "px-2.5 py-1 rounded-full border flex items-center gap-1.5",
+                                smsConsentLabel === "Consented" && "bg-emerald-50 text-emerald-700 border-emerald-200",
+                                smsConsentLabel === "Opted out" && "bg-red-50 text-red-700 border-red-200",
+                                smsConsentLabel === "Not recorded" && "bg-muted text-muted-foreground border-border",
+                            )}>
+                                <MessageSquareText className="w-3.5 h-3.5" />
+                                SMS: {smsConsentLabel}
+                            </span>
+                        )}
+                        {whatsappConsentLabel && (
+                            <span className={cn(
+                                "px-2.5 py-1 rounded-full border flex items-center gap-1.5",
+                                whatsappConsentLabel === "Consented" && "bg-emerald-50 text-emerald-700 border-emerald-200",
+                                whatsappConsentLabel === "Opted out" && "bg-red-50 text-red-700 border-red-200",
+                                whatsappConsentLabel === "Not recorded" && "bg-muted text-muted-foreground border-border",
+                            )}>
+                                <MessageCircle className="w-3.5 h-3.5" />
+                                WhatsApp: {whatsappConsentLabel}
+                            </span>
+                        )}
+                    </div>
+                )}
+
                 {/* Quick Contact & Action Cards */}
                 <div className="flex flex-wrap lg:flex-col items-stretch gap-2.5 w-full lg:w-auto">
-                    {candidate.candidate?.email && (
-                        <a
-                            href={`mailto:${candidate.candidate.email}`}
-                            className="flex-1 lg:flex-none px-5 py-2.5 bg-foreground text-background rounded-2xl text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-sm"
-                        >
-                            <MessageSquare className="w-4 h-4" />
-                            Send Direct Message
-                        </a>
-                    )}
-
-                    <a
-                        href={`mailto:${candidate.candidate?.email}`}
-                        className="flex-1 lg:flex-none px-5 py-2.5 bg-muted hover:bg-muted border border-border rounded-2xl text-xs font-bold text-foreground transition-all flex items-center justify-center gap-2"
+                    <Link
+                        href={`/communication?compose=${candidate.candidate?.id}`}
+                        className="flex-1 lg:flex-none px-5 py-2.5 bg-foreground text-background rounded-2xl text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-sm"
                     >
-                        <Mail className="w-4 h-4 text-muted-foreground" />
-                        {candidate.candidate?.email}
-                    </a>
+                        <MessageSquare className="w-4 h-4" />
+                        Message
+                    </Link>
+
+                    {candidate.candidate?.email && (
+                        <span className="flex-1 lg:flex-none px-5 py-2.5 bg-muted border border-border rounded-2xl text-xs font-bold text-foreground flex items-center justify-center gap-2">
+                            <Mail className="w-4 h-4 text-muted-foreground" />
+                            {candidate.candidate.email}
+                        </span>
+                    )}
 
                     {linkedInUrl && (
                         <a
@@ -242,6 +321,7 @@ const Page = async ({ params }: Props) => {
                 candidate_notes={candidate_notes}
                 scheduleOptions={scheduleOptions}
                 interviewerNames={interviewerNames}
+                communicationEntries={canViewCommunication ? timelineEntries : undefined}
             />
         </>
     );

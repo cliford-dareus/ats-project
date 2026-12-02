@@ -1,7 +1,7 @@
 "use server";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// server/actions/checkr-actions.ts — Checkr background checks.
+// Checkr background checks.
 //
 // Tenant rule, as everywhere: the org ALWAYS comes from the Clerk session
 // (getAuthOrThrow / requirePermission) and the application is proven to
@@ -62,6 +62,11 @@ import {
 } from "@/server/checkr";
 import { record_activity } from "@/server/activity/record-activity";
 import type { CheckrCheckState, CheckrEnvironment } from "@/types";
+import {
+    feature_upgrade_message,
+    get_org_entitlements,
+    has_plan_feature,
+} from "@/server/billing/entitlements";
 
 type CheckrPluginConfig = {
     apiKey: string;
@@ -279,6 +284,15 @@ export async function initiate_checkr_check_action(
 ): Promise<{ success: boolean; message: string; check?: CheckrCheckState }> {
     const { orgId, userId } = await getAuthOrThrow();
     await requirePermission("application:edit");
+
+    // Plan gate: background checks are a Pro feature. Only
+    // INITIATION is gated — refresh/cancel/read stay allowed so an
+    // in-flight check is never stranded by a downgrade.
+    const ent = await get_org_entitlements(orgId);
+    if (!has_plan_feature(ent, "background_checks")) {
+        return { success: false, message: feature_upgrade_message("background_checks") };
+    }
+
     await assertApplicationBelongsToOrg(applicationId, orgId);
 
     if (!input.consentConfirmed) {

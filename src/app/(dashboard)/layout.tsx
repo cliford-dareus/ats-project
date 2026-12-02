@@ -10,20 +10,13 @@ import OrganizationSwitcher from "@/components/organization_switcher";
 import { redirect } from "next/navigation";
 import AuthDropdown from "@/components/auth-dropdown";
 import Provider from "@/providers/providers";
-import { ensure_organization_row } from "@/server/queries/drizzle/organization";
+import { ensure_organization_row, get_organization_by_id } from "@/server/queries/drizzle/organization";
 import { ThemeToggle } from "@/components/theme-toggle";
 import NotificationDropdown from "@/components/notification-dropdown";
 import GlobalSearch from "@/components/global-search";
 
 type Props = {
     children: React.ReactNode;
-};
-
-export type StageCountType = {
-    stageId: number;
-    stages: "New Candidate" | "Screening" | "Phone Interview" | "Offer" | null;
-    count: number;
-    color: string;
 };
 
 const Layout = async ({ children }: Props) => {
@@ -39,6 +32,12 @@ const Layout = async ({ children }: Props) => {
 
     // Session org is authoritative; make sure its local row exists.
     await ensure_organization_row(orgId, orgSlug ?? "");
+
+    // Company-profile completeness for the dashboard sidebar card:
+    // complete only when both a logo and a tagline are set. Resolved
+    // here (server) and passed down — the sidebar is a client tree.
+    const [orgRow] = await get_organization_by_id(orgId);
+    const orgProfileComplete = !!orgRow?.logo_url?.trim() && !!orgRow?.tagline?.trim();
 
     return (
         <div className="app-theme relative min-h-screen w-full bg-background text-foreground antialiased">
@@ -57,7 +56,7 @@ const Layout = async ({ children }: Props) => {
             />
             <div className="relative z-10">
                 <Provider orgId={orgId as string}>
-                    <AppSidebar />
+                    <AppSidebar orgProfileComplete={orgProfileComplete} />
                     <SidebarInset>
                         <header className="sticky top-0 flex shrink-0 items-center gap-2 border-b bg-background p-4">
                         <SidebarTrigger className="-ml-1" />

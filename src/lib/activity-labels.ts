@@ -27,9 +27,23 @@ export const ACTION_LABELS: Record<string, string> = {
     "plugin.credentials_updated": "Plugin credentials updated",
     "plugin.dispatch_failed": "Plugin dispatch failed",
     "automation.execution_failed": "Automation failed",
+    "billing.subscription_changed": "Billing updated",
+    "billing.ai_scores_exhausted": "AI scores exhausted",
     "twilio_sms_sent": "SMS sent",
     "twilio_sms_consent_recorded": "SMS consent recorded",
     "twilio_sms_consent_revoked": "SMS consent revoked",
+    "whatsapp_message_sent": "WhatsApp sent",
+    "whatsapp_consent_recorded": "WhatsApp consent recorded",
+    "whatsapp_consent_revoked": "WhatsApp consent revoked",
+    "checkr_check_initiated": "Background check started",
+    "checkr_check_canceled": "Background check canceled",
+    "docusign_offer_sent": "Offer sent for signature",
+    "docusign_offer_completed": "Offer signed",
+    "docusign_offer_declined": "Offer declined",
+    "docusign_offer_voided": "Offer voided",
+    "sterling_check_initiated": "Background check started",
+    "application.can_contact_changed": "Contact preference changed",
+    "job.posted.linkedin": "Posted to LinkedIn",
 };
 
 export const time_ago = (date: Date): string => {

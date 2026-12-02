@@ -1,7 +1,7 @@
 "use server";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// server/actions/calendly-actions.ts — Calendly scheduling + webhooks.
+// Calendly scheduling + webhooks.
 //
 // Tenant rule, as everywhere: the org ALWAYS comes from the Clerk session
 // (getAuthOrThrow) — no client-supplied orgId is ever trusted. The PAT
@@ -386,6 +386,8 @@ export const create_calendly_interview_action = async (
                 candidateEmail: details.candidate_email,
                 candidateName: details.candidate_name,
                 candidateId: details.candidate_id,
+                applicationId: data.applicationId,
+                interviewId: typeof interviewId === "number" ? interviewId : details.interview_id,
                 jobName: details.job_name,
                 start_at: data.start_at,
                 end_at: data.end_at,

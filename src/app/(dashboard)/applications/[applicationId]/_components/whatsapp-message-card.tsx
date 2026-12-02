@@ -48,6 +48,8 @@ type Props = {
     defaultTemplateSid: string;
     candidatePhone: string | null;
     candidatePhoneE164: string | null;
+    /** Application can_contact — false blocks sending (server enforces too). */
+    canContact: boolean;
 };
 
 type WhatsappState = Awaited<ReturnType<typeof get_whatsapp_state_action>>;
@@ -72,7 +74,10 @@ function status_badge(status: string | null): { label: string; className: string
         return { label: status === "read" ? "Read" : "Delivered", className: "bg-emerald-50 text-emerald-700 border-emerald-100" };
     }
     if (status === "sent" || status === "queued" || status === "sending") {
-        return { label: status === "queued" ? "Queued" : "Sent", className: "bg-blue-50 text-blue-700 border-blue-100" };
+        return {
+            label: status === "queued" ? "Queued" : status === "sending" ? "Sending" : "Sent",
+            className: "bg-blue-50 text-blue-700 border-blue-100",
+        };
     }
     if (status === "failed" || status === "undelivered") {
         return { label: status === "failed" ? "Failed" : "Undelivered", className: "bg-red-50 text-red-700 border-red-100" };
@@ -91,6 +96,7 @@ const WhatsappMessageCard = ({
     defaultTemplateSid,
     candidatePhone,
     candidatePhoneE164,
+    canContact,
 }: Props) => {
     const hasPermission = useHasPermission();
     const canEdit = hasPermission("application:edit");
@@ -109,7 +115,7 @@ const WhatsappMessageCard = ({
     const hasConsent = !!consent?.hasConsent;
     const phoneMismatch =
         hasConsent && !!candidatePhoneE164 && consent.phoneE164 !== candidatePhoneE164;
-    const canSend = pluginEnabled && hasConsent && !phoneMismatch && !!candidatePhoneE164;
+    const canSend = pluginEnabled && hasConsent && !phoneMismatch && !!candidatePhoneE164 && canContact;
 
     const reloadState = async () => {
         const state: WhatsappState = await get_whatsapp_state_action(applicationId);
@@ -163,12 +169,29 @@ const WhatsappMessageCard = ({
     };
 
     const handleSend = async () => {
+        // Mirror the server: declared variables must be non-empty.
+        // {{1}} and {{2}} are required; {{3}} is sent only when filled.
+        const missing = [
+            ...(!var1.trim() ? ["{{1}}"] : []),
+            ...(!var2.trim() ? ["{{2}}"] : []),
+        ];
+        if (missing.length > 0) {
+            setMessage({
+                kind: "error",
+                text: `Template variable(s) ${missing.join(", ")} are empty — fill them before sending.`,
+            });
+            return;
+        }
         setBusy(true);
         setMessage(null);
         try {
             const result = await send_whatsapp_message_action(applicationId, {
                 templateContentSid: templateSid.trim(),
-                variables: { "1": var1.trim(), "2": var2.trim(), "3": var3.trim() },
+                variables: {
+                    "1": var1.trim(),
+                    "2": var2.trim(),
+                    ...(var3.trim() ? { "3": var3.trim() } : {}),
+                },
             });
             if (!result.success) {
                 setMessage({ kind: "error", text: result.message });
@@ -261,6 +284,12 @@ const WhatsappMessageCard = ({
                             </>
                         )}
                     </p>
+
+                    {!canContact && (
+                        <p className="text-sm text-red-700 bg-red-50 border border-red-100 rounded-md px-3 py-2">
+                            Do not contact is set for this application — WhatsApp sending is disabled.
+                        </p>
+                    )}
 
                     {/* ── Consent ─────────────────────────────────────────── */}
                     {hasConsent && !phoneMismatch ? (
@@ -356,8 +385,9 @@ const WhatsappMessageCard = ({
                             <div className="space-y-2">
                                 <Label>Template variables</Label>
                                 <p className="text-xs text-muted-foreground">
-                                    Fill the placeholders your template defines, in order. Leave
-                                    unused ones blank.
+                                    Fill the placeholders your template defines, in order.
+                                    {"{{1}}"} and {"{{2}}"} are required; leave {"{{3}}"} blank
+                                    only if your template doesn&apos;t use it.
                                 </p>
                                 <div className="space-y-2">
                                     <div className="flex items-center gap-2">
@@ -397,8 +427,18 @@ const WhatsappMessageCard = ({
                                                 {format_date_time(m.createdAt)}
                                             </span>
                                         </div>
+                                        {Object.keys(m.templateVariables ?? {}).length > 0 && (
+                                            <ul className="text-xs text-muted-foreground space-y-0.5">
+                                                {Object.entries(m.templateVariables).map(([key, value]) => (
+                                                    <li key={key}>
+                                                        <span className="font-mono">{`{{${key}}}`}</span>: {value}
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        )}
                                         <p className="text-xs text-muted-foreground">
                                             To <span className="font-mono">{m.toPhone}</span>
+                                            {m.sentByName ? <> · Sent by {m.sentByName}</> : null}
                                             {m.twilioMessageSid ? (
                                                 <> · Twilio <span className="font-mono">{m.twilioMessageSid}</span></>
                                             ) : (

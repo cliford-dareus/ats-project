@@ -1,7 +1,7 @@
 "use server";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// server/actions/whatsapp-actions.ts — WhatsApp Business messaging via
+// WhatsApp Business messaging via
 // Twilio's WhatsApp API.
 //
 // Tenant rule, as everywhere: the org ALWAYS comes from the Clerk session
@@ -35,8 +35,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { db } from "@/drizzle/db";
-import { applications, candidates, job_listings } from "@/drizzle/schema";
-import { and, eq } from "drizzle-orm";
+import { applications, candidates, job_listings, users_table } from "@/drizzle/schema";
+import { and, eq, inArray } from "drizzle-orm";
 import {
     assertApplicationBelongsToOrg,
     getAuthOrThrow,
@@ -62,7 +62,19 @@ import {
     verifyTwilioAccount,
 } from "@/server/whatsapp";
 import { record_activity } from "@/server/activity/record-activity";
+import { DO_NOT_CONTACT_MESSAGE, is_application_contactable } from "@/server/org-asserts";
 import type { WhatsappConsentState, WhatsappMessageState } from "@/types";
+
+/** Display names for message senders (users_table); unknown ids fall back in the mapper. */
+async function resolve_sender_names(userIds: (string | null | undefined)[]): Promise<Map<string, string>> {
+    const ids = [...new Set(userIds.filter((id): id is string => !!id))];
+    if (ids.length === 0) return new Map();
+    const rows = await db
+        .select({ id: users_table.id, name: users_table.name })
+        .from(users_table)
+        .where(inArray(users_table.id, ids));
+    return new Map(rows.map((row) => [row.id, row.name]));
+}
 
 type WhatsappPluginConfig = {
     accountSid: string;
@@ -209,9 +221,12 @@ export async function get_whatsapp_state_action(applicationId: number): Promise<
     const candidateId = ctx?.candidateId ?? application.candidate_id;
     const consentRow = candidateId ? await db_get_whatsapp_consent(candidateId, orgId) : null;
     const messageRows = await db_list_whatsapp_messages(applicationId, orgId);
+    const senderNames = await resolve_sender_names(messageRows.map((row) => row.sent_by));
     return {
         consent: consentRow ? toWhatsappConsentState(consentRow) : null,
-        messages: messageRows.map(toWhatsappMessageState),
+        messages: messageRows.map((row) =>
+            toWhatsappMessageState(row, row.sent_by ? senderNames.get(row.sent_by) : null),
+        ),
         pluginEnabled: config !== null,
         fromNumber: config?.fromNumber ?? "",
         defaultTemplateSid: config?.defaultTemplateSid ?? "",
@@ -403,9 +418,29 @@ export async function send_whatsapp_message_action(
         };
     }
 
+    // Do-not-contact blocks outreach WhatsApp like every other
+    // outreach channel.
+    if (!(await is_application_contactable(applicationId, orgId))) {
+        return { success: false, message: DO_NOT_CONTACT_MESSAGE };
+    }
+
+    // Empty/whitespace variable values are rejected by name —
+    // silently dropping them would render blank gaps in the
+    // template the candidate receives.
     const variables: Record<string, string> = {};
+    const emptyKeys: string[] = [];
     for (const [key, value] of Object.entries(input.variables ?? {})) {
-        if (typeof value === "string" && value !== "") variables[key] = value;
+        if (typeof value !== "string" || value.trim() === "") {
+            emptyKeys.push(key);
+        } else {
+            variables[key] = value;
+        }
+    }
+    if (emptyKeys.length > 0) {
+        return {
+            success: false,
+            message: `Template variable(s) ${emptyKeys.join(", ")} are empty — fill every variable before sending.`,
+        };
     }
 
     try {
@@ -441,7 +476,7 @@ export async function send_whatsapp_message_action(
         return {
             success: true,
             message: `Template sent via Twilio — Twilio reports status “${sent.status}”. Refresh below to see delivery updates.`,
-            sent: toWhatsappMessageState(row),
+            sent: toWhatsappMessageState(row, (await resolve_sender_names([row.sent_by])).get(row.sent_by ?? "")),
         };
     } catch (err) {
         const failure = whatsappFailure(err);
@@ -517,7 +552,7 @@ export async function refresh_whatsapp_message_action(
         return {
             success: true,
             message: `Status refreshed from Twilio: “${live.status}”.`,
-            sent: updated ? toWhatsappMessageState(updated) : undefined,
+            sent: updated ? toWhatsappMessageState(updated, (await resolve_sender_names([updated.sent_by])).get(updated.sent_by ?? "")) : undefined,
         };
     } catch (err) {
         return whatsappFailure(err);

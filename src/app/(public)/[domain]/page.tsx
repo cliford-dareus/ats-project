@@ -1,5 +1,5 @@
 import { db } from "@/drizzle/db";
-import { departments, job_listings } from "@/drizzle/schema";
+import { departments, job_listings, organization } from "@/drizzle/schema";
 import { and, eq, isNull } from "drizzle-orm";
 import { get_organization_by_subdomain_action } from "@/server/actions/organization_actions";
 import {
@@ -12,6 +12,10 @@ import {
 import { ROOT_DOMAIN } from "@/lib/marketing";
 import type { OpenJobResponseType } from "@/types";
 import OpenJobList from "./_components/open-job-list";
+import {
+    get_org_entitlements,
+    has_plan_feature,
+} from "@/server/billing/entitlements";
 
 // ── Google for Jobs (JobPosting JSON-LD) ────────────────────────────────────
 // One JobPosting entry per OPEN, non-trashed job listed on this page.
@@ -141,6 +145,21 @@ const CareerPage = async ({ params }: { params: Promise<{ domain: string }> }) =
         return <div>Tenant not found</div>;
     }
 
+    // Plan gate: Google for Jobs structured data is part of job
+    // syndication (Starter+). The tenant projection above carries no
+    // clerk_id, so resolve the org id from this page's own subdomain
+    // (the same resolution the jobs.xml feed uses) and check the
+    // org's entitlements. Without the feature the page renders
+    // identically minus the JSON-LD block.
+    const [orgRow] = await db
+        .select({ clerk_id: organization.clerk_id })
+        .from(organization)
+        .where(eq(organization.subdomain, domain))
+        .limit(1);
+    const syndicationEnabled = orgRow
+        ? has_plan_feature(await get_org_entitlements(orgRow.clerk_id), "job_syndication")
+        : false;
+
     // Branding comes from the org resolved from this page's own subdomain.
     // The tagline (when set) renders as the hero lede, and the logo renders
     // above the name; with neither set the layout stays name-only — no copy
@@ -151,6 +170,24 @@ const CareerPage = async ({ params }: { params: Promise<{ domain: string }> }) =
     const logoUrl = resolveLogoUrl(domain, tenant.logo_url);
     const primaryColor = resolvePrimaryColor(tenant.primary_color);
     const initial = companyName.charAt(0).toUpperCase();
+
+    // Contact details render only when the org actually set them. The
+    // organization table defaults (company@example.com / 305-555-0100 /
+    // New-York in schema.ts) are placeholders, not contact info — showing
+    // them would publish a fake email, phone, and headquarters.
+    const contactEmail =
+        tenant.email?.trim() && tenant.email.trim().toLowerCase() !== "company@example.com"
+            ? tenant.email.trim()
+            : null;
+    const contactPhone =
+        tenant.phone?.trim() && tenant.phone.trim() !== "305-555-0100"
+            ? tenant.phone.trim()
+            : null;
+    const headquarters =
+        tenant.locations?.trim() && tenant.locations.trim() !== "New-York"
+            ? tenant.locations.trim()
+            : null;
+    const hasContact = Boolean(contactEmail || contactPhone || headquarters);
 
     const openJobs = await db.select({
         id: job_listings.id,
@@ -182,9 +219,10 @@ const CareerPage = async ({ params }: { params: Promise<{ domain: string }> }) =
     return (
         <main style={{ fontFamily: resolveFontFamily(tenant.font_family) }}>
             {/* JobPosting structured data for Google for Jobs — one entry
-                per OPEN job below. The `<` escape keeps a description from
-                ever closing the script tag. */}
-            {openRoleCount > 0 && (
+                per OPEN job below, emitted only when the org's plan
+                includes syndication. The `<` escape keeps a description
+                from ever closing the script tag. */}
+            {openRoleCount > 0 && syndicationEnabled && (
                 <script
                     type="application/ld+json"
                     dangerouslySetInnerHTML={{
@@ -283,6 +321,38 @@ const CareerPage = async ({ params }: { params: Promise<{ domain: string }> }) =
                     />
                 )}
             </section>
+
+            {/* ── Footer: real contact details only ───────────────────────── */}
+            <footer className="border-t border-zinc-100 bg-white">
+                <div className="max-w-6xl mx-auto px-6 py-10 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                    <div>
+                        <p className="text-base font-bold text-zinc-900">{companyName}</p>
+                        {headquarters && (
+                            <p className="text-sm text-zinc-500 mt-1">{headquarters}</p>
+                        )}
+                    </div>
+                    {hasContact && (
+                        <div className="flex flex-col gap-1 text-sm">
+                            {contactEmail && (
+                                <a
+                                    href={`mailto:${contactEmail}`}
+                                    className="text-zinc-600 hover:text-zinc-900 hover:underline underline-offset-2"
+                                >
+                                    {contactEmail}
+                                </a>
+                            )}
+                            {contactPhone && (
+                                <a
+                                    href={`tel:${contactPhone.replace(/[^+\d]/g, "")}`}
+                                    className="text-zinc-600 hover:text-zinc-900 hover:underline underline-offset-2"
+                                >
+                                    {contactPhone}
+                                </a>
+                            )}
+                        </div>
+                    )}
+                </div>
+            </footer>
         </main>
     );
 };

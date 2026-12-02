@@ -1,7 +1,7 @@
 "use server";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// server/actions/syndication-actions.ts — job-board syndication.
+// job-board syndication.
 //
 // Tenant rule, as everywhere: the org ALWAYS comes from the Clerk
 // session (getAuthOrThrow / requirePermission) and the job is proven to
@@ -33,6 +33,11 @@ import {
     type IndeedFeedJobInput,
 } from "@/lib/indeed-feed";
 import { buildCareerApplyUrl, formatJobTypeLabel } from "@/lib/job-display";
+import {
+    feature_upgrade_message,
+    get_org_entitlements,
+    has_plan_feature,
+} from "@/server/billing/entitlements";
 import { formatSalaryRange } from "@/lib/format-salary-range";
 import { resolveCompanyName } from "@/lib/org-branding";
 import type {
@@ -142,6 +147,13 @@ export async function set_job_syndication_action(
 ): Promise<{ success: boolean; message?: string; board?: SyndicationBoardState }> {
     const { orgId } = await getAuthOrThrow();
     await requirePermission("job:edit");
+
+    // Plan gate: syndication writes require the syndication feature.
+    const ent = await get_org_entitlements(orgId);
+    if (!has_plan_feature(ent, "job_syndication")) {
+        return { success: false, message: feature_upgrade_message("job_syndication") };
+    }
+
     const job = await assertJobBelongsToOrg(jobId, orgId);
 
     if (!SYNDICATION_BOARDS.includes(boardId)) {
@@ -244,6 +256,13 @@ export async function mark_linkedin_posted_action(
 ): Promise<{ success: boolean; message?: string; board?: SyndicationBoardState }> {
     const { orgId } = await getAuthOrThrow();
     await requirePermission("job:edit");
+
+    // Plan gate: recording a LinkedIn post is a syndication write.
+    const ent = await get_org_entitlements(orgId);
+    if (!has_plan_feature(ent, "job_syndication")) {
+        return { success: false, message: feature_upgrade_message("job_syndication") };
+    }
+
     const job = await assertJobBelongsToOrg(jobId, orgId);
 
     const flags = await getOrgPluginFlags();
@@ -293,6 +312,15 @@ export async function get_linkedin_posting_draft_action(
 ): Promise<{ success: boolean; draft?: string; message?: string }> {
     const { orgId } = await getAuthOrThrow();
     await requirePermission("job:view");
+
+    // Plan gate: the posting draft exists only to syndicate to
+    // LinkedIn, so it follows the syndication feature (unlike the
+    // read-only status actions, which stay ungated).
+    const ent = await get_org_entitlements(orgId);
+    if (!has_plan_feature(ent, "job_syndication")) {
+        return { success: false, message: feature_upgrade_message("job_syndication") };
+    }
+
     await assertJobBelongsToOrg(jobId, orgId);
 
     const jobRow = await loadJobRow(jobId, orgId);

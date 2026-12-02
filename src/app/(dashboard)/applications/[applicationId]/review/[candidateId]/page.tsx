@@ -9,6 +9,7 @@ import {
     Briefcase,
     Star,
     MessageSquare,
+    MessagesSquare,
     Download,
     ExternalLink,
     MapPin,
@@ -34,6 +35,9 @@ import ReviewHeaderActions from "./_components/review-header-actions";
 import ScheduleInterviewButton from "./_components/schedule-interview-button";
 import InterviewFeedbackButton from "./_components/interview-feedback-button";
 import ReviewNotesTab from "./_components/review-notes-tab";
+import CommunicationTimeline from "@/components/communication-timeline";
+import { get_application_timeline_action, type TimelineEntry } from "@/server/actions/communication-actions";
+import { hasPermission } from "@/server/permissions";
 import Link from "next/link";
 
 type Props = {
@@ -170,6 +174,19 @@ const Page = async ({ params }: Props) => {
         users = await get_org_members_action();
     } catch {
         users = [];
+    }
+
+    // Communication timeline (compact, latest 10) — communication:view
+    // gates the section; a load failure renders an honest error state.
+    const canViewCommunication = await hasPermission("communication:view");
+    let timelineEntries: TimelineEntry[] | null = [];
+    if (canViewCommunication) {
+        try {
+            timelineEntries = await get_application_timeline_action(Number(applicationId), { limit: 10 });
+        } catch (err) {
+            console.error("[review] Failed to load communication timeline:", err);
+            timelineEntries = null;
+        }
     }
 
     // Real candidate notes for the Notes tab (JSON string from the query).
@@ -718,6 +735,32 @@ const Page = async ({ params }: Props) => {
                     </TabsContent>
                 </div>
             </Tabs>
+
+            {/* Communication (compact) */}
+            {canViewCommunication && (
+                <Card className="mt-6">
+                    <CardHeader>
+                        <CardTitle className="flex items-center gap-2">
+                            <MessagesSquare size={20} />
+                            Communication
+                        </CardTitle>
+                    </CardHeader>
+                    <CardContent className="p-0">
+                        <CommunicationTimeline
+                            entries={timelineEntries}
+                            emptyText="No messages yet — emails, texts, and notes for this application will appear here."
+                        />
+                        <div className="border-t px-4 py-3">
+                            <Link
+                                href={`/applications/${applicationId}`}
+                                className="text-sm font-bold text-primary hover:underline"
+                            >
+                                View full application
+                            </Link>
+                        </div>
+                    </CardContent>
+                </Card>
+            )}
         </div>
     );
 };

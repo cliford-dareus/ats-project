@@ -20,6 +20,7 @@ import {
     Mail
 } from "lucide-react";
 import React from "react";
+import Link from "next/link";
 import {usePathname, useRouter} from "next/navigation";
 import SidebarSettings from "@/app/(dashboard)/settings/_components/settings-sidebar";
 import JobListingSidebar from "@/app/(dashboard)/jobs/_components/job-listing-sidebar";
@@ -30,6 +31,7 @@ import StepNavigation from "@/app/(dashboard)/jobs/new/_component/side-navigatio
 import SidebarDashboard from "@/app/(dashboard)/dashboard/_components/sidebar-dashboard";
 import ApplicationsSidebar from "@/app/(dashboard)/applications/_components/application-sidebar";
 import CommunicationSidebarStatic from "@/app/(dashboard)/communication/_components/communication-sidebar-static";
+import ActivitySidebar from "@/app/(dashboard)/activity/_components/activity-sidebar";
 import AppSidebarSearch from "./app-sidebar-search";
 
 const data = {
@@ -38,60 +40,51 @@ const data = {
             title: "Dashboard",
             url: "/dashboard",
             icon: LucideLayoutDashboard,
-            isActive: true,
         },
         {
             title: "Jobs",
             url: "/jobs",
             icon: BriefcaseBusiness,
-            isActive: false,
         },
         {
             title: "Applications",
             url: "/applications",
             icon: FileUser,
-            isActive: false,
         },
         {
             title: "Candidates",
             url: "/candidates",
             icon: Users,
-            isActive: false,
         },
         {
             title: "Communication",
             url: "/communication",
             icon: Mail,
-            isActive: false,
         },
         {
             title: "Reports",
             url: "/reports",
             icon: FileText,
-            isActive: false,
         },
         {
             title: "Activity",
             url: "/activity",
             icon: History,
-            isActive: false,
         },
         {
             title: "Settings",
             url: "/settings",
             icon: Settings,
-            isActive: false,
         },
         {
             title: "Trash",
             url: "/trash",
             icon: Trash2,
-            isActive: false,
         },
     ]
 };
 
-export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
+export function AppSidebar({ orgProfileComplete, ...props }: React.ComponentProps<typeof Sidebar> & { orgProfileComplete?: boolean }) {
     const pathname = usePathname();
     const {setOpen} = useSidebar();
     const router = useRouter();
@@ -116,12 +109,12 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                     <SidebarMenu>
                         <SidebarMenuItem>
                             <SidebarMenu className="md:h-8 md:p-0">
-                                <a href="#">
+                                <Link href="/dashboard" aria-label="Applico home">
                                     <div
                                         className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
                                         <Command className="size-4"/>
                                     </div>
-                                </a>
+                                </Link>
                             </SidebarMenu>
                         </SidebarMenuItem>
                     </SidebarMenu>
@@ -174,7 +167,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                     <SidebarGroup className="px-0 h-full">
                         <SidebarGroupContent className="h-full">
                             {activeItem.title === "Dashboard" ? (
-                                <SidebarDashboard />
+                                <SidebarDashboard orgProfileComplete={orgProfileComplete} />
                             ) : activeItem.title === "Jobs" && !pathname.startsWith('/jobs/new/step') ? (
                                 <JobListingSidebar/>
                             ) : activeItem.title === "Applications" ? (
@@ -189,10 +182,14 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                                 <TrashSidebar/>
                             ) : activeItem.title === "Settings" ? (
                                 <SidebarSettings/>
+                            ) : activeItem.title === "Activity" ? (
+                                <ActivitySidebar/>
                             ) : pathname.startsWith("/jobs/new/step") ? (
                                 <StepNavigation/>
                             ) : (
-                                <div className="px-4">Default</div>
+                                <div className="px-4 py-2 text-xs text-muted-foreground">
+                                    {activeItem.title}
+                                </div>
                             )}
                         </SidebarGroupContent>
                     </SidebarGroup>

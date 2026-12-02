@@ -16,16 +16,19 @@
 // or Twilio's real error — a failure is never shown as sent. "Queued"
 // means Twilio accepted the message; delivery itself is asynchronous.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { MessageSquareText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { useHasPermission } from "@/lib/use-permission";
 import {
+    get_sms_history_action,
     get_twilio_sms_state_action,
     record_twilio_sms_consent_action,
+    refresh_sms_status_action,
     send_twilio_sms_action,
+    type SmsHistoryItem,
 } from "@/server/actions/twilio-actions";
 import type { TwilioSmsConsentState } from "@/types";
 
@@ -37,7 +40,33 @@ type Props = {
     initialConsent: TwilioSmsConsentState | null;
     pluginEnabled: boolean;
     fromNumber: string;
+    /** Application can_contact — false blocks sending (server enforces too). */
+    canContact: boolean;
 };
+
+/** Client mirror of the server's E.164 normalization, for the pre-send warning. */
+function normalize_e164(phone: string): string | null {
+    const cleaned = phone.replace(/[\s()\-]/g, "");
+    return /^\+[1-9]\d{7,14}$/.test(cleaned) ? cleaned : null;
+}
+
+const TERMINAL_SMS_STATUSES = new Set(["delivered", "undelivered", "failed", "canceled", "read"]);
+
+function sms_status_badge(status: string | null): { label: string; className: string } {
+    if (!status) return { label: "No status", className: "bg-muted text-muted-foreground border-border" };
+    // Twilio's verbatim status — "queued" is never relabeled as sent.
+    const label = status.charAt(0).toUpperCase() + status.slice(1);
+    if (status === "delivered" || status === "read") {
+        return { label, className: "bg-emerald-50 text-emerald-700 border-emerald-100" };
+    }
+    if (status === "failed" || status === "undelivered") {
+        return { label, className: "bg-red-50 text-red-700 border-red-100" };
+    }
+    if (status === "queued" || status === "sending" || status === "sent") {
+        return { label, className: "bg-blue-50 text-blue-700 border-blue-100" };
+    }
+    return { label, className: "bg-muted text-muted-foreground border-border" };
+}
 
 export const TWILIO_SMS_MAX_LENGTH = 1600;
 
@@ -73,6 +102,7 @@ const TwilioSmsCard = ({
     initialConsent,
     pluginEnabled,
     fromNumber,
+    canContact,
 }: Props) => {
     const hasPermission = useHasPermission();
     const canEdit = hasPermission("application:edit");
@@ -82,10 +112,53 @@ const TwilioSmsCard = ({
     const [consentNote, setConsentNote] = useState("");
     const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState<{ kind: "error" | "ok"; text: string } | null>(null);
+    const [history, setHistory] = useState<SmsHistoryItem[]>([]);
+    const [historyError, setHistoryError] = useState<string | null>(null);
+    const [refreshingId, setRefreshingId] = useState<number | null>(null);
 
     const badge = consent_badge(consent);
     const isConsented = consent?.status === "consented";
-    const canSend = pluginEnabled && isConsented && canEdit;
+    const candidatePhoneE164 = candidatePhone ? normalize_e164(candidatePhone) : null;
+    const phoneInvalid = !!candidatePhone && !candidatePhoneE164;
+    const consentPhoneMismatch =
+        isConsented && !!consent?.phoneE164 && !!candidatePhoneE164 && consent.phoneE164 !== candidatePhoneE164;
+    const canSend = pluginEnabled && isConsented && canEdit && canContact && !phoneInvalid && !consentPhoneMismatch && !!candidatePhoneE164;
+
+    const loadHistory = async () => {
+        try {
+            setHistory(await get_sms_history_action(applicationId));
+            setHistoryError(null);
+        } catch (err) {
+            setHistoryError(err instanceof Error ? err.message : "Couldn't load SMS history.");
+        }
+    };
+
+    useEffect(() => {
+        if (pluginEnabled) void loadHistory();
+        // loadHistory is stable per applicationId; re-running on plugin
+        // toggle covers the connect-then-send flow.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [applicationId, pluginEnabled]);
+
+    const handleRefreshStatus = async (smsMessageId: number) => {
+        setRefreshingId(smsMessageId);
+        try {
+            const result = await refresh_sms_status_action(applicationId, smsMessageId);
+            if (result.success && result.sms) {
+                const updated = result.sms;
+                setHistory((prev) => prev.map((item) => (item.id === smsMessageId ? updated : item)));
+            } else {
+                setMessage({ kind: "error", text: result.message ?? "Could not refresh SMS status." });
+            }
+        } catch (err) {
+            setMessage({
+                kind: "error",
+                text: err instanceof Error ? err.message : "Could not refresh SMS status.",
+            });
+        } finally {
+            setRefreshingId(null);
+        }
+    };
 
     const refreshState = async () => {
         try {
@@ -156,8 +229,14 @@ const TwilioSmsCard = ({
             });
             if (result.success) {
                 setMessageText("");
-                setMessage({ kind: "ok", text: result.message });
+                setMessage({
+                    kind: "ok",
+                    text: result.status === "queued"
+                        ? "SMS queued — Twilio accepted the message; delivery is pending."
+                        : result.message,
+                });
                 await refreshState();
+                await loadHistory();
             } else {
                 setMessage({ kind: "error", text: result.message });
             }
@@ -213,15 +292,37 @@ const TwilioSmsCard = ({
                         Sends are logged to the activity feed.
                     </p>
 
+                    {!canContact && (
+                        <p className="text-sm text-red-700 bg-red-50 border border-red-100 rounded-xl px-3 py-2">
+                            Do not contact is set for this application — SMS sending is disabled.
+                        </p>
+                    )}
+                    {phoneInvalid && (
+                        <p className="text-sm text-amber-700 bg-amber-50 border border-amber-100 rounded-xl px-3 py-2">
+                            <span className="font-mono">{candidatePhone}</span> is not a valid
+                            E.164 number — fix it on the candidate record before sending.
+                        </p>
+                    )}
+                    {consentPhoneMismatch && (
+                        <p className="text-sm text-amber-700 bg-amber-50 border border-amber-100 rounded-xl px-3 py-2">
+                            Consent on file covers <span className="font-mono">{consent?.phoneE164}</span>,
+                            but the candidate&apos;s current number is <span className="font-mono">{candidatePhoneE164}</span>.
+                            Record consent again for the current number before sending.
+                        </p>
+                    )}
+
                     {/* Consent state + recording */}
                     {consent ? (
                         <div className="text-xs text-muted-foreground bg-muted rounded-xl border border-border px-3 py-2 space-y-1">
                             <p>
                                 {consent.status === "consented" ? "Consent recorded " : "Opt-out recorded "}
                                 {format_date_time(consent.recordedAt)}
-                                {consent.recordedBy ? ` by ${consent.recordedBy}` : ""}
+                                {consent.recordedByName ? ` by ${consent.recordedByName}` : ""}
                                 {` (source: ${consent.source})`}
                             </p>
+                            {consent.phoneE164 && (
+                                <p>Consent covers <span className="font-mono">{consent.phoneE164}</span></p>
+                            )}
                             {consent.note && <p>Note: {consent.note}</p>}
                         </div>
                     ) : (
@@ -315,6 +416,54 @@ const TwilioSmsCard = ({
                             {message.text}
                         </p>
                     )}
+
+                    {/* SMS history (ledger) */}
+                    {historyError ? (
+                        <p className="text-xs text-red-700 bg-red-50 border border-red-100 rounded-xl px-3 py-2">
+                            {historyError}
+                        </p>
+                    ) : history.length > 0 ? (
+                        <div className="space-y-3 pt-2">
+                            <h4 className="text-sm font-semibold">Sent messages</h4>
+                            {history.map((item) => {
+                                const statusBadge = sms_status_badge(item.status);
+                                const isTerminal = !!item.status && TERMINAL_SMS_STATUSES.has(item.status);
+                                return (
+                                    <div key={item.id} className="rounded-xl border border-border p-3 space-y-1">
+                                        <div className="flex items-center gap-2 flex-wrap">
+                                            <span className={`text-xs rounded-full border px-2 py-0.5 ${statusBadge.className}`}>
+                                                {statusBadge.label}
+                                            </span>
+                                            <span className="text-xs text-muted-foreground">
+                                                {format_date_time(item.createdAt ? new Date(item.createdAt).toISOString() : null)}
+                                            </span>
+                                        </div>
+                                        <p className="text-sm text-foreground whitespace-pre-wrap break-words">{item.body}</p>
+                                        <p className="text-xs text-muted-foreground">
+                                            To <span className="font-mono">{item.toPhone}</span>
+                                            {item.fromPhone ? <> · From <span className="font-mono">{item.fromPhone}</span></> : null}
+                                            {" · "}{item.sentByName ?? "Automation"}
+                                            {item.twilioSid ? <> · Twilio <span className="font-mono">{item.twilioSid}</span></> : " · never accepted by Twilio"}
+                                        </p>
+                                        {item.errorMessage && (
+                                            <p role="alert" className="text-xs text-red-600">{item.errorMessage}</p>
+                                        )}
+                                        {item.twilioSid && !isTerminal && (
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                onClick={() => void handleRefreshStatus(item.id)}
+                                                disabled={!canEdit || refreshingId === item.id}
+                                            >
+                                                {refreshingId === item.id ? "Refreshing…" : "Refresh status"}
+                                            </Button>
+                                        )}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    ) : null}
                 </div>
             )}
         </div>

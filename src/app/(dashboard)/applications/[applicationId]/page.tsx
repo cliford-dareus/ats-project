@@ -22,6 +22,12 @@ import { get_whatsapp_state_action } from "@/server/actions/whatsapp-actions";
 import SterlingBackgroundCheckCard from './_components/sterling-background-check-card';
 import { get_sterling_check_action } from "@/server/actions/sterling-actions";
 import JobQuickViewCard from '@/components/job-quick-view-card';
+import CardLoadError from './_components/card-load-error';
+import CommunicationTimeline from "@/components/communication-timeline";
+import CanContactToggle from "@/components/can-contact-toggle";
+import { get_application_timeline_action, type TimelineEntry } from "@/server/actions/communication-actions";
+import { hasPermission } from "@/server/permissions";
+import { MessagesSquare } from "lucide-react";
 
 type Props = {
     params: Promise<{
@@ -47,48 +53,72 @@ const Page = async ({ params }: Props) => {
     // checkr_background_checks table doesn't exist yet (migration 0016
     // not run), the card is omitted instead of breaking the page.
     let checkrState: Awaited<ReturnType<typeof get_checkr_check_action>> | null = null;
+    let checkrLoadFailed = false;
     try {
         checkrState = await get_checkr_check_action(applicationResult.id);
     } catch (err) {
         console.error("[application] Failed to load Checkr state:", err);
+        checkrLoadFailed = true;
     }
 
     // Twilio SMS state for the card. Guarded like Checkr: if the
     // sms_consents table doesn't exist yet (migration 0019 not run),
     // the card is omitted instead of breaking the page.
     let twilioState: Awaited<ReturnType<typeof get_twilio_sms_state_action>> | null = null;
+    let twilioLoadFailed = false;
     try {
         twilioState = await get_twilio_sms_state_action(applicationResult.id);
     } catch (err) {
         console.error("[application] Failed to load Twilio SMS state:", err);
+        twilioLoadFailed = true;
     }
     // DocuSign offer-letter state for the card. Guarded: if the
     // docusign_envelopes table doesn't exist yet (migration 0020
     // not run), the card is omitted instead of breaking the page.
     let docusignState: Awaited<ReturnType<typeof get_docusign_envelope_action>> | null = null;
+    let docusignLoadFailed = false;
     try {
         docusignState = await get_docusign_envelope_action(applicationResult.id);
     } catch (err) {
         console.error("[application] Failed to load DocuSign state:", err);
+        docusignLoadFailed = true;
     }
     // WhatsApp messaging state for the card. Guarded the same way: if
     // the whatsapp_consents / whatsapp_messages tables don't exist yet
     // (migration 0022 not run), the card is omitted instead of breaking
     // the page.
     let whatsappState: Awaited<ReturnType<typeof get_whatsapp_state_action>> | null = null;
+    let whatsappLoadFailed = false;
     try {
         whatsappState = await get_whatsapp_state_action(applicationResult.id);
     } catch (err) {
         console.error("[application] Failed to load WhatsApp state:", err);
+        whatsappLoadFailed = true;
     }
     // Sterling background-check state for the card. Guarded: if the
     // sterling_background_checks table doesn't exist yet (migration 0023
     // not run), the card is omitted instead of breaking the page.
     let sterlingState: Awaited<ReturnType<typeof get_sterling_check_action>> | null = null;
+    let sterlingLoadFailed = false;
     try {
         sterlingState = await get_sterling_check_action(applicationResult.id);
     } catch (err) {
         console.error("[application] Failed to load Sterling state:", err);
+        sterlingLoadFailed = true;
+    }
+
+    // Communication timeline (communication:view). Without the
+    // permission the section is hidden; a load failure renders an
+    // honest error state inside the section instead of an empty list.
+    const canViewCommunication = await hasPermission("communication:view");
+    let timelineEntries: TimelineEntry[] | null = [];
+    if (canViewCommunication) {
+        try {
+            timelineEntries = await get_application_timeline_action(applicationResult.id, { limit: 50 });
+        } catch (err) {
+            console.error("[application] Failed to load communication timeline:", err);
+            timelineEntries = null;
+        }
     }
 
     return (
@@ -101,17 +131,16 @@ const Page = async ({ params }: Props) => {
 
                         <div className="grid grid-cols-3 gap-4 mt-2">
                             {/* Left Column: Application Summary And Candidate experience */}
+                            <div className="col-span-2 space-y-4">
                             {!candidateDetails.experience ||
                                 !candidateDetails.skills ||
                                 !candidateDetails.education ||
                                 !candidateDetails.resumeSummary ? (
-                                <div className="col-span-2 space-y-4">
                                     <EmptyApplicationSummary
                                         candidate_id={applicationResult.candidate_id}
                                     />
-                                </div>
                             ) : (
-                                <div className="col-span-2 space-y-4">
+                                <>
                                     <ApplicationExperienceMatch
                                         candidate_id={applicationResult.candidate_id}
                                         experience={candidateDetails.experience}
@@ -131,13 +160,37 @@ const Page = async ({ params }: Props) => {
                                         key_accomplishments={candidateDetails.key_accomplishments}
                                     />
                                     <ApplicationExperience experience={candidateDetails.experience} />
+                                </>
+                            )}
+
+                            {/* Communication timeline */}
+                            {canViewCommunication && (
+                                <div className="bg-card rounded-2xl border border-border shadow-sm overflow-hidden">
+                                    <h3 className="font-bold text-foreground flex items-center gap-2 px-4 pt-4">
+                                        <MessagesSquare className="w-4 h-4 text-muted-foreground" />
+                                        Communication
+                                    </h3>
+                                    <CommunicationTimeline
+                                        entries={timelineEntries}
+                                        emptyText="No messages yet — emails, texts, and notes for this application will appear here."
+                                    />
                                 </div>
                             )}
+                            </div>
 
                             {/* Right Column: Sidebar Info */}
                             <div className="space-y-4">
                                 {/* Application Details */}
                                 <ApplicationDetails applicationResult={applicationResult} />
+
+                                {/* Candidate contact (can_contact) */}
+                                <div className="bg-card rounded-2xl border border-border shadow-sm p-4">
+                                    <CanContactToggle
+                                        applicationId={applicationResult.id}
+                                        initialCanContact={applicationResult.can_contact}
+                                        candidateName={applicationResult.candidate_name}
+                                    />
+                                </div>
 
                                 {/* Screening Answers */}
                                 <ScreeningAnswers applicationId={applicationResult.id} />
@@ -152,6 +205,7 @@ const Page = async ({ params }: Props) => {
                                 />
 
                                 {/* Checkr Background Check */}
+                                {checkrLoadFailed && <CardLoadError title="Checkr Background Check" />}
                                 {checkrState && (
                                     <CheckrBackgroundCheckCard
                                         applicationId={applicationResult.id}
@@ -165,6 +219,7 @@ const Page = async ({ params }: Props) => {
                                 )}
 
                                 {/* Twilio SMS */}
+                                {twilioLoadFailed && <CardLoadError title="Twilio SMS" />}
                                 {twilioState && (
                                     <TwilioSmsCard
                                         applicationId={applicationResult.id}
@@ -174,9 +229,11 @@ const Page = async ({ params }: Props) => {
                                         initialConsent={twilioState.consent}
                                         pluginEnabled={twilioState.pluginEnabled}
                                         fromNumber={twilioState.fromNumber}
+                                        canContact={applicationResult.can_contact}
                                     />
                                 )}
                                 {/* DocuSign Offer Letter */}
+                                {docusignLoadFailed && <CardLoadError title="DocuSign Offer Letter" />}
                                 {docusignState && (
                                     <DocuSignOfferLetterCard
                                         applicationId={applicationResult.id}
@@ -191,6 +248,7 @@ const Page = async ({ params }: Props) => {
                                     />
                                 )}
                                 {/* WhatsApp Business (Twilio) */}
+                                {whatsappLoadFailed && <CardLoadError title="WhatsApp" />}
                                 {whatsappState && (
                                     <WhatsappMessageCard
                                         applicationId={applicationResult.id}
@@ -203,9 +261,11 @@ const Page = async ({ params }: Props) => {
                                         defaultTemplateSid={whatsappState.defaultTemplateSid}
                                         candidatePhone={whatsappState.candidatePhone}
                                         candidatePhoneE164={whatsappState.candidatePhoneE164}
+                                        canContact={applicationResult.can_contact}
                                     />
                                 )}
                                 {/* Sterling Background Check */}
+                                {sterlingLoadFailed && <CardLoadError title="Sterling Background Check" />}
                                 {sterlingState && (
                                     <SterlingBackgroundCheckCard
                                         applicationId={applicationResult.id}

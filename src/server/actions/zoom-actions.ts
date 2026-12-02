@@ -1,7 +1,7 @@
 "use server";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// server/actions/zoom-actions.ts — Zoom video-interview scheduling.
+// Zoom video-interview scheduling.
 //
 // Tenant rule, as everywhere: the org ALWAYS comes from the Clerk session
 // (getAuthOrThrow) — no client-supplied orgId is ever trusted. The
@@ -257,6 +257,8 @@ export const create_zoom_interview_action = async (
                 candidateEmail: details.candidate_email,
                 candidateName: details.candidate_name,
                 candidateId: details.candidate_id,
+                applicationId: data.applicationId,
+                interviewId: typeof interviewId === "number" ? interviewId : details.interview_id,
                 jobName: details.job_name,
                 start_at: data.start_at,
                 end_at: data.end_at,

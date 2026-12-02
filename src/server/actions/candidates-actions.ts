@@ -5,6 +5,11 @@ import { canCreateCandidate, canDeleteCandidate, canEditCandidate, canViewCandid
 import { create_candidate, delete_candidate, get_all_candidates, get_candidate_by_id, get_organization_by_id, update_candidate } from "@/server/queries";
 import { CANDIDATE_LIST_SORTS, CandidateListSort } from "@/server/queries/drizzle/candidates";
 import { record_activity } from "@/server/activity/record-activity";
+import { send_rejection_emails_for_candidate } from "@/server/email/rejection";
+import {
+    candidate_limit_message,
+    check_candidate_limit,
+} from "@/server/billing/entitlements";
 import { z } from "zod";
 import { CANDIDATE_STATUS, filterCandidateSchema, newCandidateFormSchema, updateCandidateSchema } from "@/zod";
 import { db } from "@/drizzle/db";
@@ -29,6 +34,14 @@ export const create_candidate_action = async (unsafeData: z.infer<typeof newCand
     const [org] = await get_organization_by_id(orgId);
     if (!org) {
         return { error: true, message: "Organization not found" }
+    }
+
+    // Plan cap: recruiter-side candidate creation is hard-blocked at
+    // the org's candidate limit (public applications are soft-capped
+    // instead — they are never blocked).
+    const limitCheck = await check_candidate_limit(orgId);
+    if (!limitCheck.allowed) {
+        return { error: true, message: candidate_limit_message(limitCheck) }
     }
 
     return await create_candidate({
@@ -70,6 +83,29 @@ export const update_candidate_action = async (unsafeData: z.infer<typeof updateC
             entity_id: data.id,
             summary: `Changed ${before.name}'s status to ${status_label(data.status)}`,
         });
+    }
+
+    // Rejection email (best-effort — never fails the reject). Every
+    // reject surface funnels through this action, so wiring it here
+    // covers the application header, candidate page, review page,
+    // and the per-candidate bulk paths. Do-not-contact applications
+    // are skipped and reported.
+    if (before && data.status === "REJECTED" && before.status !== "REJECTED") {
+        const counts = await send_rejection_emails_for_candidate({
+            orgId,
+            candidateId: data.id,
+            sentBy: userId,
+        }).catch((error) => {
+            console.error("[candidates] Rejection email failed:", error);
+            return { emailed: 0, email_failed: 1, email_skipped: 0 };
+        });
+        return {
+            success: true,
+            email_sent: counts.emailed > 0,
+            emailed: counts.emailed,
+            email_failed: counts.email_failed,
+            email_skipped: counts.email_skipped,
+        };
     }
     return result;
 };
@@ -177,7 +213,32 @@ export const bulk_update_candidate_status_action = async (
         })
     ));
 
-    return { success: true, message: `${ids.length} candidate${ids.length === 1 ? "" : "s"} updated` };
+    // Bulk rejection emails (best-effort per candidate; counts are
+    // reported so the UI can say exactly what was emailed).
+    let emailed = 0;
+    let email_failed = 0;
+    let email_skipped = 0;
+    if (status === "REJECTED") {
+        for (const row of changed) {
+            const counts = await send_rejection_emails_for_candidate({
+                orgId,
+                candidateId: row.id,
+                sentBy: userId,
+            }).catch(() => ({ emailed: 0, email_failed: 1, email_skipped: 0 }));
+            emailed += counts.emailed;
+            email_failed += counts.email_failed;
+            email_skipped += counts.email_skipped;
+        }
+    }
+
+    return {
+        success: true,
+        message: `${ids.length} candidate${ids.length === 1 ? "" : "s"} updated`,
+        rejected: status === "REJECTED" ? changed.length : 0,
+        emailed,
+        email_failed,
+        email_skipped,
+    };
 };
 
 export const get_candidate_by_id_action = async (unsafeData: number) => {

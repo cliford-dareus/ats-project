@@ -5,6 +5,10 @@ import { db } from "@/drizzle/db";
 import { candidates, organization } from "@/drizzle/schema";
 import { canCreateCandidate } from "@/server/permissions";
 import { CACHE_TAGS, revalidateDbCache } from "@/lib/cache";
+import {
+  candidate_limit_message,
+  check_candidate_limit,
+} from "@/server/billing/entitlements";
 
 interface CandidateData {
   name: string;
@@ -56,6 +60,21 @@ export async function POST(request: NextRequest) {
         { status: 404 }
       );
     }
+
+    // Plan cap: recruiter-side creation is hard-blocked at the org's
+    // candidate limit. `remaining` bounds how many rows this import
+    // may add (null limit = unlimited).
+    const limitCheck = await check_candidate_limit(orgId);
+    if (!limitCheck.allowed) {
+      return NextResponse.json(
+        { error: candidate_limit_message(limitCheck) },
+        { status: 403 }
+      );
+    }
+    const remaining =
+      limitCheck.limit === null
+        ? Number.POSITIVE_INFINITY
+        : limitCheck.limit - limitCheck.used;
 
     const body = await request.json();
     const { candidates: candidateData } = body;
@@ -208,11 +227,29 @@ export async function POST(request: NextRequest) {
         return true;
       });
 
-      if (finalValidCandidates.length > 0) {
+      // Plan cap: import only as many rows as the org's remaining
+      // candidate allowance covers; overflow rows fail with an
+      // actionable per-row error instead of silently importing.
+      const toImport = finalValidCandidates.slice(0, remaining);
+      for (const overflow of finalValidCandidates.slice(remaining)) {
+        errors.push({
+          row:
+            candidateData.findIndex(
+              (c: CandidateData) =>
+                c.email?.toLowerCase().trim() ===
+                overflow.email.toLowerCase().trim()
+            ) + 1,
+          field: "email",
+          message: `Plan candidate limit reached (${limitCheck.limit}). Upgrade in Settings → Billing to import more.`,
+        });
+        failed++;
+      }
+
+      if (toImport.length > 0) {
         try {
           const batchSize = 100;
-          for (let i = 0; i < finalValidCandidates.length; i += batchSize) {
-            const batch = finalValidCandidates.slice(i, i + batchSize);
+          for (let i = 0; i < toImport.length; i += batchSize) {
+            const batch = toImport.slice(i, i + batchSize);
 
             const candidateInserts = batch.map((candidate) => ({
               name: candidate.name.trim(),

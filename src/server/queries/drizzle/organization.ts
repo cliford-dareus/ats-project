@@ -3,7 +3,7 @@ import { db } from "@/drizzle/db";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { GeneralSettingsUpdate } from "@/types";
 import { departmentSchema, organizationSchema } from "@/zod";
-import { departments, org_to_department, organization, organization_member, users_table } from "@/drizzle/schema";
+import { departments, org_billing, org_to_department, organization, organization_member, users_table } from "@/drizzle/schema";
 import { CACHE_TAGS, dbCache, getGlobalTag, getIdTag, revalidateDbCache } from "@/lib/cache";
 import {
     encrypt_org_plugin_record_credentials,
@@ -12,13 +12,27 @@ import {
     resolve_saved_plugin_credentials,
 } from "@/lib/plugin-encryption";
 import type { OrgPluginRecord, OrgPluginSettings } from "@/types";
+import { trial_billing_values } from "@/server/billing/queries";
 
 export const create_organization = async (data: z.infer<typeof organizationSchema>) => {
-    const result = await db.insert(organization).values({
-        clerk_id: data.clerk_id,
-        name: data.name,
-        subdomain: data.subdomain
-    }).$returningId();
+    // Org row + billing trial row in ONE transaction: an org must never
+    // exist without its 14-day Pro trial (entitlements treat a
+    // missing billing row as Free, which would silently rob a new
+    // org of its trial). The trial insert is duplicate-safe.
+    const result = await db.transaction(async (trx) => {
+        const inserted = await trx.insert(organization).values({
+            clerk_id: data.clerk_id,
+            name: data.name,
+            subdomain: data.subdomain
+        }).$returningId();
+
+        await trx
+            .insert(org_billing)
+            .values(trial_billing_values(data.clerk_id))
+            .onDuplicateKeyUpdate({ set: { organization: sql`organization` } });
+
+        return inserted;
+    });
 
     revalidateDbCache({ tag: CACHE_TAGS.organizations, orgId: data.clerk_id });
     return result;
@@ -66,6 +80,16 @@ export const update_organization_plugins = async (orgId: string, pluginId: strin
             const next_settings: OrgPluginSettings = {
                 ...existing_settings,
                 ...incoming_settings,
+                // Config merges key-by-key instead of replacing wholesale:
+                // an omitted key keeps its stored value, while an explicit
+                // "" clears it (Slack/Teams channel, Twilio sender number).
+                // Wholesale replacement both resurrected cleared values
+                // (clients spread the stored config back in) and wiped
+                // keys a save didn't mention.
+                config:
+                    incoming_settings.config !== undefined
+                        ? { ...(existing_settings.config ?? {}), ...incoming_settings.config }
+                        : existing_settings.config,
                 credentials: resolve_saved_plugin_credentials(
                     existing_settings.credentials,
                     incoming_settings.credentials,
@@ -74,6 +98,9 @@ export const update_organization_plugins = async (orgId: string, pluginId: strin
             };
             if (next_settings.credentials === undefined) {
                 delete next_settings.credentials;
+            }
+            if (next_settings.config === undefined) {
+                delete next_settings.config;
             }
 
             const updatedPlugins: OrgPluginRecord = {
@@ -148,7 +175,20 @@ export const toggle_organization_plugin = async (orgId: string, enabled: boolean
 
             const existing_settings = (pluginsData.settings?.[pluginId] ?? {}) as OrgPluginSettings;
             const updatedSettings = enabled
-                ? { ...pluginsData.settings, [pluginId]: { ...existing_settings, ...config, active: true } }
+                ? {
+                    ...pluginsData.settings,
+                    [pluginId]: {
+                        ...existing_settings,
+                        ...config,
+                        // Same key-by-key config merge as the settings save:
+                        // an omitted key keeps its stored value, "" clears.
+                        config:
+                            config?.config !== undefined
+                                ? { ...(existing_settings.config ?? {}), ...config.config }
+                                : existing_settings.config,
+                        active: true,
+                    },
+                }
                 : {
                     ...pluginsData.settings,
                     [pluginId]: {

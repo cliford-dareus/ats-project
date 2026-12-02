@@ -1,13 +1,13 @@
 "use server";
 
-import React from "react";
 import { z } from "zod";
-import { render } from "@react-email/components";
 import { auth, clerkClient } from "@clerk/nextjs/server";
 import { newInterviewSchema } from "@/zod";
-import InterviewHoldTemplate from "@/emails/interview_hold_template";
-import { sendEmail } from "@/lib/resend";
 import { rate_limit, get_client_ip } from "@/lib/rate-limit";
+import { get_app_url } from "@/lib/marketing";
+import { db } from "@/drizzle/db";
+import { applications, candidates, job_listings } from "@/drizzle/schema";
+import { and, eq, isNull } from "drizzle-orm";
 import {
     create_interview_db,
     create_interview_hold_db,
@@ -18,11 +18,11 @@ import {
     cancel_interview_db,
     mark_hold_confirmed_db,
     mark_hold_released_db,
+    mark_invite_email_sent_db,
     update_interview_schedule_db,
 } from "../queries/drizzle/interview";
 import { db_get_org_members_by_ids } from "../queries/drizzle/organization";
 import { create_notifications_db } from "../queries/mongo/notifications";
-import { db_get_org_plugin_state } from "../queries/drizzle/plugin-queries";
 import {
     confirmCalendarHold,
     createCalendarEvent,
@@ -45,7 +45,7 @@ import {
     getZoomCredentialsForOrg,
     updateZoomMeeting,
 } from "../zoom";
-import { format_interview_time } from "../holds/hold-service";
+import { format_interview_time, hold_confirm_url, send_hold_email } from "../holds/hold-service";
 import { get_org_profile, render_org_template, send_org_email } from "../email/org-mailer";
 import {
     assertInterviewBelongsToOrg,
@@ -54,14 +54,14 @@ import {
     hasPermission,
 } from "../permissions";
 import { record_activity } from "@/server/activity/record-activity";
+import { record_activity_system } from "@/server/activity/record-activity-system";
 import { fire_interview_webhooks } from "@/lib/webhooks/enqueue";
 
+// Candidate/job identity is DB-resolved from applicationId — the
+// client never supplies candidate name/email or job name for a hold.
 const holdSchema = z.object({
     applicationId: z.number(),
     job_id: z.number(),
-    job_name: z.string().min(1),
-    candidate_name: z.string().min(1),
-    candidate_email: z.string().email(),
     start_at: z.coerce.date(),
     end_at: z.coerce.date(),
     type: z.enum(["VIDEO", "PHONE", "ONSITE"]),
@@ -70,19 +70,6 @@ const holdSchema = z.object({
     interviewer_emails: z.array(z.string().email()).optional(),
     hold_hours: z.number().min(1).max(168).optional(),
 });
-
-function hold_public_base_url() {
-    if (process.env.NEXT_PUBLIC_MARKETING_URL) {
-        return process.env.NEXT_PUBLIC_MARKETING_URL.replace(/\/$/, "");
-    }
-    if (process.env.NEXT_PUBLIC_ROOT_DOMAIN) {
-        return `https://${process.env.NEXT_PUBLIC_ROOT_DOMAIN}`;
-    }
-    if (process.env.NEXT_PUBLIC_APP_URL) {
-        return process.env.NEXT_PUBLIC_APP_URL.replace(/\/$/, "");
-    }
-    return "";
-}
 
 // ── Public hold-route hardening ───────────────────────────────────────────────
 
@@ -180,31 +167,50 @@ export async function send_candidate_interview_email(args: {
     candidateEmail: string;
     candidateName: string | null;
     candidateId?: number | null;
+    applicationId?: number | null;
+    interviewId?: number | null;
     jobName: string | null;
     start_at: Date | null;
     end_at: Date | null;
     meetingLink?: string;
     location?: string;
     cancelReason?: string;
+    /** Hold confirm URL — reschedules of tentative holds include it. */
+    confirmUrl?: string;
     senderName?: string;
     sentBy?: string;
     extraText?: string;
 }): Promise<boolean> {
     try {
         const org = await get_org_profile(args.orgId);
+        const meetingLink = args.meetingLink?.trim() || "";
         const rendered = await render_org_template(args.orgId, args.templateId, {
             candidateName: args.candidateName?.split(" ")[0] ?? "there",
             jobTitle: args.jobName ?? "the role",
             interviewDate: format_interview_time(args.start_at, args.end_at),
-            interviewLocation: args.location ?? "",
-            meetingLink: args.meetingLink ?? "",
-            cancelReason: args.cancelReason ?? "Not specified",
+            interviewLocation:
+                args.location?.trim() || (meetingLink ? "Video call" : "To be confirmed"),
+            meetingLink,
+            // Composed lines: "" when they don't apply, so templates
+            // never show a dangling "Meeting link:" or a fake reason.
+            meetingLinkLine: meetingLink ? `Join link: ${meetingLink}` : "",
+            reasonLine: args.cancelReason?.trim() ? `Reason: ${args.cancelReason.trim()}` : "",
+            confirmLine: args.confirmUrl
+                ? `Please confirm the new time here:\n${args.confirmUrl}`
+                : "",
+            cancelReason: args.cancelReason ?? "",
             senderName: args.senderName ?? "",
             companyName: org?.name ?? "Applico",
         });
-        const text = args.extraText
-            ? `${rendered.text}\n\n${args.extraText}`
-            : rendered.text;
+        // The join link rides in extraText on EVERY invite path
+        // (direct Google included): the invite template has no link
+        // placeholder, and relying on the calendar invite alone left
+        // direct-scheduled candidates without the Meet URL in email.
+        let extraText = args.extraText;
+        if (args.templateId === "interview_invite" && meetingLink && !(extraText ?? "").includes(meetingLink)) {
+            extraText = extraText ? `${extraText}\nJoin link: ${meetingLink}` : `Join link: ${meetingLink}`;
+        }
+        const text = extraText ? `${rendered.text}\n\n${extraText}` : rendered.text;
         const result = await send_org_email({
             orgId: args.orgId,
             to: args.candidateEmail,
@@ -214,9 +220,16 @@ export async function send_candidate_interview_email(args: {
             type: args.templateId,
             templateId: rendered.templateId,
             candidateId: args.candidateId ?? undefined,
+            threadCandidateId: args.candidateId ?? undefined,
+            applicationId: args.applicationId ?? undefined,
             sentBy: args.sentBy,
             authorName: args.senderName,
         });
+        if (result.success && args.templateId === "interview_invite" && args.interviewId) {
+            await mark_invite_email_sent_db(args.interviewId, args.orgId).catch((error) =>
+                console.error("[interview] Failed to stamp invite_email_sent_at:", error),
+            );
+        }
         return result.success;
     } catch (error) {
         console.error(
@@ -243,7 +256,8 @@ async function notify_hold_owner(args: {
     start_at: Date | null;
     end_at: Date | null;
     kind: "interview_confirmed" | "interview_declined";
-    templateId: "interview_confirmed" | "interview_declined";
+    templateId: "interview_confirmed_owner" | "interview_declined";
+    candidateId?: number | null;
     meetingLink?: string;
 }): Promise<void> {
     const when = format_interview_time(args.start_at, args.end_at);
@@ -279,144 +293,38 @@ async function notify_hold_owner(args: {
                 jobTitle: what,
                 interviewDate: when,
                 meetingLink: args.meetingLink ?? "",
+                meetingLinkLine: args.meetingLink ? `Join link: ${args.meetingLink}` : "",
+                applicationUrl: args.applicationId
+                    ? `${get_app_url()}/applications/${args.applicationId}`
+                    : get_app_url(),
                 companyName: org?.name ?? "Applico",
             }
         );
-        await send_org_email({
+        const result = await send_org_email({
             orgId: args.orgId,
             to: email,
             toName: owner.firstName ?? undefined,
             subject: rendered.subject,
             text: rendered.text,
-            type: args.templateId,
+            type: args.kind,
             templateId: rendered.templateId,
+            candidateId: args.candidateId ?? undefined,
+            applicationId: args.applicationId ?? undefined,
         });
+        if (!result.success) {
+            console.error(`[interview-hold] Hold-owner email failed: ${result.error}`);
+            if (args.applicationId) {
+                await record_activity_system({
+                    orgId: args.orgId,
+                    action: "automation.execution_failed",
+                    entity_type: "application",
+                    entity_id: args.applicationId,
+                    summary: `Hold-owner notification email failed: ${result.error ?? "unknown error"}`.slice(0, 512),
+                });
+            }
+        }
     } catch (error) {
         console.error("[interview-hold] Failed to notify hold owner (email):", error);
-    }
-}
-
-// ── Hold confirmation email (Resend) ──────────────────────────────────────────
-
-function format_interview_range(start_at: Date, end_at: Date): string {
-    const date_opts: Intl.DateTimeFormatOptions = {
-        weekday: "long",
-        month: "long",
-        day: "numeric",
-        year: "numeric",
-        timeZone: "UTC",
-    };
-    const time_opts: Intl.DateTimeFormatOptions = {
-        hour: "numeric",
-        minute: "2-digit",
-        timeZone: "UTC",
-    };
-    const date = start_at.toLocaleDateString("en-US", date_opts);
-    const start = start_at.toLocaleTimeString("en-US", time_opts);
-    const end = end_at.toLocaleTimeString("en-US", time_opts);
-    return `${date} · ${start} – ${end} UTC`;
-}
-
-/**
- * Resend settings for the org, mirroring the Resend plugin provider
- * (src/plugins/providers/resend.ts): org plugin config first, env fallback
- * (RESEND_API_KEY / RESEND_FROM_EMAIL, see .env.example).
- */
-async function get_resend_settings(orgId: string): Promise<{
-    apiKey: string;
-    from: string;
-    companyName: string;
-} | null> {
-    try {
-        const state = await db_get_org_plugin_state(orgId);
-        const resend = state.installed.find(
-            (plugin) => plugin.id === "resend"
-        );
-        const apiKey =
-            resend?.settings.credentials?.apiKey ||
-            process.env.RESEND_API_KEY ||
-            "";
-        const companyName =
-            (resend?.settings.config?.companyName as string) || "Applico";
-        const fromAddress = resend?.settings.config?.fromAddress as
-            | string
-            | undefined;
-        if (!apiKey) return null;
-        const from = fromAddress
-            ? `${companyName} Recruiting <${fromAddress}>`
-            : process.env.RESEND_FROM_EMAIL ||
-              `${companyName} Recruiting <no-reply@aplico.online>`;
-        return { apiKey, from, companyName };
-    } catch (error) {
-        console.error(
-            "[interview-hold] Failed to load Resend settings:",
-            error
-        );
-        return null;
-    }
-}
-
-/**
- * Email the candidate their confirm link. Best-effort: returns false instead
- * of throwing so a mail failure never blocks the hold itself — the recruiter
- * still gets the copyable link in the schedule modal.
- */
-async function send_hold_confirmation_email(args: {
-    orgId: string;
-    candidate_email: string;
-    candidate_name: string;
-    job_name: string;
-    start_at: Date;
-    end_at: Date;
-    hold_expires_at: Date;
-    confirm_url: string;
-}): Promise<boolean> {
-    try {
-        const settings = await get_resend_settings(args.orgId);
-        if (!settings) {
-            console.warn(
-                "[interview-hold] Resend not configured for org; skipping hold email."
-            );
-            return false;
-        }
-
-        const html = await render(
-            React.createElement(InterviewHoldTemplate, {
-                candidateName: args.candidate_name,
-                jobTitle: args.job_name,
-                interviewDateTime: format_interview_range(
-                    args.start_at,
-                    args.end_at
-                ),
-                holdExpiresAt: `${args.hold_expires_at.toLocaleString("en-US", {
-                    weekday: "long",
-                    month: "long",
-                    day: "numeric",
-                    year: "numeric",
-                    hour: "numeric",
-                    minute: "2-digit",
-                    timeZone: "UTC",
-                })} UTC`,
-                confirmUrl: args.confirm_url,
-                companyName: settings.companyName,
-            })
-        );
-
-        await sendEmail({
-            apiKey: settings.apiKey,
-            from: settings.from,
-            to: args.candidate_email,
-            subject: `Confirm your interview for ${args.job_name}`,
-            html,
-            tags: [
-                { name: "event", value: "interview_hold_created" },
-                { name: "org", value: args.orgId },
-            ],
-        });
-        return true;
-    } catch (error) {
-        console.error("[interview-hold] Failed to send hold email:", error);
-        return false;
     }
 }
 
@@ -452,9 +360,10 @@ export const create_interview_action = async (
         });
     }
 
-    // D7-server: the direct path used to send the candidate nothing (only
-    // the hold path emailed). Best-effort invite — creation already
-    // succeeded, so a mail failure is logged, never thrown.
+    // Direct-schedule invite (best-effort — creation already
+    // succeeded, so a mail failure is reported via email_sent, never
+    // thrown). The stored Meet link rides along as the join link.
+    let email_sent = false;
     try {
         const details = await get_interview_details_for_application_db(
             data.applicationId,
@@ -471,15 +380,18 @@ export const create_interview_action = async (
             } catch {
                 // Sender name is cosmetic; the invite goes out without it.
             }
-            await send_candidate_interview_email({
+            email_sent = await send_candidate_interview_email({
                 orgId,
                 templateId: "interview_invite",
                 candidateEmail: details.candidate_email,
                 candidateName: details.candidate_name,
                 candidateId: details.candidate_id,
+                applicationId: data.applicationId,
+                interviewId: typeof result === "number" ? result : details.interview_id,
                 jobName: details.job_name,
                 start_at: data.start_at,
                 end_at: data.end_at,
+                meetingLink: data.link ?? details.link ?? undefined,
                 location: data.location,
                 senderName,
                 sentBy: userId,
@@ -501,7 +413,7 @@ export const create_interview_action = async (
         void fire_interview_webhooks(orgId, result, "interview_scheduled");
     }
 
-    return result;
+    return { success: true as const, interviewId: result, email_sent };
 };
 
 export const create_interview_hold_action = async (
@@ -521,6 +433,36 @@ export const create_interview_hold_action = async (
 
     const data = parsed.data;
 
+    // DB-resolve candidate + job from the application (session org).
+    // The client supplies ids and times only — candidate name/email
+    // and job name are never trusted from the payload.
+    const [applicationRow] = await db
+        .select({
+            applicationId: applications.id,
+            candidateId: candidates.id,
+            candidateName: candidates.name,
+            candidateEmail: candidates.email,
+            jobName: job_listings.name,
+        })
+        .from(applications)
+        .innerJoin(candidates, eq(candidates.id, applications.candidate))
+        .innerJoin(job_listings, eq(job_listings.id, applications.job_id))
+        .where(
+            and(
+                eq(applications.id, data.applicationId),
+                eq(applications.job_id, data.job_id),
+                eq(applications.organization, orgId),
+                isNull(applications.deleted_at),
+            ),
+        )
+        .limit(1);
+    if (!applicationRow) {
+        throw new Error("Application not found");
+    }
+    const candidateName = applicationRow.candidateName;
+    const candidateEmail = applicationRow.candidateEmail;
+    const jobName = applicationRow.jobName;
+
     // Check for an existing interview BEFORE touching the calendar, so a
     // duplicate never orphans a tentative calendar event. The DB layer
     // re-checks inside create_interview_hold_db as the race guard.
@@ -532,12 +474,12 @@ export const create_interview_hold_action = async (
     const calendar = await createTentativeHoldEvent({
         clerkUserId: userId,
         payload: {
-            summary: `Interview: ${data.candidate_name} — ${data.job_name}`,
-            description: `Tentative interview hold for ${data.candidate_name} (${data.candidate_email}) applying to ${data.job_name}.`,
+            summary: `Interview: ${candidateName} — ${jobName}`,
+            description: `Tentative interview hold for ${candidateName} (${candidateEmail}) applying to ${jobName}.`,
             startDateTime: data.start_at.toISOString(),
             endDateTime: data.end_at.toISOString(),
             interviewerEmails: data.interviewer_emails,
-            candidateEmail: data.candidate_email,
+            candidateEmail,
         },
     });
 
@@ -575,18 +517,43 @@ export const create_interview_hold_action = async (
         throw error;
     }
 
-    const confirm_url = `${hold_public_base_url()}/interview/hold/${hold.hold_token}`;
+    const confirm_url = hold_confirm_url(hold.hold_token);
+    const interviewId =
+        hold.insertId ?? (await get_interview_by_application_db(data.applicationId))?.id;
 
-    const email_sent = await send_hold_confirmation_email({
-        orgId,
-        candidate_email: data.candidate_email,
-        candidate_name: data.candidate_name,
-        job_name: data.job_name,
-        start_at: data.start_at,
-        end_at: data.end_at,
-        hold_expires_at: hold.hold_expires_at,
-        confirm_url,
-    });
+    // The one hold-email path (org mailer + interview_hold template).
+    // Best-effort: the hold exists either way and the recruiter still
+    // gets the copyable link; email_sent reports the real outcome and
+    // send_hold_email stamps hold_email_sent_at on success.
+    let senderName = "";
+    try {
+        const clerk = await clerkClient();
+        const me = await clerk.users.getUser(userId);
+        senderName = [me.firstName, me.lastName].filter(Boolean).join(" ");
+    } catch {
+        // Sender name is cosmetic; the email goes out without it.
+    }
+    const org = await get_org_profile(orgId);
+    const emailResult = interviewId
+        ? await send_hold_email({
+              orgId,
+              interviewId,
+              applicationId: data.applicationId,
+              token: hold.hold_token,
+              candidate: {
+                  id: applicationRow.candidateId,
+                  name: candidateName,
+                  email: candidateEmail,
+              },
+              jobName,
+              companyName: org?.name ?? "Applico",
+              start_at: data.start_at,
+              end_at: data.end_at,
+              interviewType: data.type,
+              hold_expires_at: hold.hold_expires_at,
+              sender: { userId, name: senderName },
+          })
+        : { success: false, error: "Interview id unavailable" };
 
     return {
         success: true as const,
@@ -594,7 +561,7 @@ export const create_interview_hold_action = async (
         hold_expires_at: hold.hold_expires_at,
         confirm_url,
         calendar_event_id: calendar.eventId,
-        email_sent,
+        email_sent: emailResult.success,
     };
 };
 
@@ -685,12 +652,64 @@ export const confirm_interview_hold_action = async (token: string) => {
         }
     }
 
-    await mark_hold_confirmed_db(row.interview_id, row.organization, {
+    // Guarded transition: only the call that moves TENTATIVE →
+    // CONFIRMED notifies. A racing second confirm sees false and
+    // reports already-confirmed without re-sending anything.
+    const transitioned = await mark_hold_confirmed_db(row.interview_id, row.organization, {
         calendar_event_id,
         link: meet_link,
     });
+    if (!transitioned) {
+        return {
+            success: true as const,
+            already: true as const,
+            message: "Already confirmed",
+        };
+    }
 
-    // D2: notify the recruiter who placed the hold. Best-effort — the
+    // Candidate confirmation (booking details + join link). Best-effort:
+    // the confirm already landed, so a mail failure is logged, never
+    // thrown; success stamps invite_email_sent_at.
+    if (row.candidate_email) {
+        try {
+            const org = await get_org_profile(row.organization);
+            const rendered = await render_org_template(
+                row.organization,
+                "interview_confirmed_candidate",
+                {
+                    candidateName: row.candidate_name?.split(" ")[0] ?? "there",
+                    jobTitle: row.job_name ?? "the role",
+                    interviewDate: format_interview_time(row.start_at, row.end_at),
+                    meetingLink:
+                        meet_link ?? "Join details are in your calendar invitation.",
+                    companyName: org?.name ?? "Applico",
+                },
+            );
+            const result = await send_org_email({
+                orgId: row.organization,
+                to: row.candidate_email,
+                toName: row.candidate_name ?? undefined,
+                subject: rendered.subject,
+                text: rendered.text,
+                type: "interview_confirmed",
+                templateId: rendered.templateId,
+                candidateId: row.candidate_id ?? undefined,
+                threadCandidateId: row.candidate_id ?? undefined,
+                applicationId: row.applications_id ?? undefined,
+            });
+            if (result.success) {
+                await mark_invite_email_sent_db(row.interview_id, row.organization).catch(
+                    (error) => console.error("[interview-hold] Failed to stamp invite_email_sent_at:", error),
+                );
+            } else {
+                console.error(`[interview-hold] Candidate confirmation email failed: ${result.error}`);
+            }
+        } catch (error) {
+            console.error("[interview-hold] Candidate confirmation email failed:", error);
+        }
+    }
+
+    // Notify the recruiter who placed the hold. Best-effort — the
     // confirm already landed, so this never throws.
     if (row.calendar_owner_id) {
         await notify_hold_owner({
@@ -702,7 +721,8 @@ export const confirm_interview_hold_action = async (token: string) => {
             start_at: row.start_at,
             end_at: row.end_at,
             kind: "interview_confirmed",
-            templateId: "interview_confirmed",
+            templateId: "interview_confirmed_owner",
+            candidateId: row.candidate_id,
             meetingLink: meet_link,
         });
     }
@@ -765,6 +785,7 @@ export const decline_interview_hold_action = async (token: string) => {
             end_at: row.end_at,
             kind: "interview_declined",
             templateId: "interview_declined",
+            candidateId: row.candidate_id,
         });
     }
 
@@ -787,7 +808,7 @@ export const get_hold_public_details_action = async (token: string) => {
 
     return {
         candidate_name: row.candidate_name,
-        company_name: row.organization,
+        company_name: row.organization_name ?? row.organization,
         job_name: row.job_name,
         start_at: row.start_at,
         end_at: row.end_at,
@@ -1115,6 +1136,9 @@ export const reschedule_interview_action = async (
         link: meet_link ?? null,
         calendly_event_uri: calendly_event_uri ?? null,
         calendly_invitee_uri: calendly_invitee_uri ?? null,
+        // A rescheduled tentative hold expires at the new start: the
+        // candidate must confirm before the interview begins.
+        ...(row.hold_status === "TENTATIVE" ? { hold_expires_at: start_at } : {}),
     });
 
     await record_activity({
@@ -1136,11 +1160,17 @@ export const reschedule_interview_action = async (
             candidateEmail: row.candidate_email,
             candidateName: row.candidate_name,
             candidateId: row.candidate_id,
+            applicationId: row.applications_id,
+            interviewId,
             jobName: row.job_name,
             start_at,
             end_at,
             meetingLink: meet_link,
             location,
+            confirmUrl:
+                row.hold_status === "TENTATIVE" && row.hold_token
+                    ? hold_confirm_url(row.hold_token)
+                    : undefined,
             extraText: reschedule_extra_text,
             sentBy: userId,
         });
@@ -1285,6 +1315,8 @@ export const cancel_interview_action = async (
             candidateEmail: row.candidate_email,
             candidateName: row.candidate_name,
             candidateId: row.candidate_id,
+            applicationId: row.applications_id,
+            interviewId,
             jobName: row.job_name,
             start_at: row.start_at,
             end_at: row.end_at,

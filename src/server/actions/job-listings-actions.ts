@@ -19,6 +19,13 @@ import {redirect} from "next/navigation";
 import {jobFormSchema, filterJobSchema, updateJobListingSchema} from "@/zod";
 import {assertJobBelongsToOrg, canViewJob, getAuthOrThrow, requirePermission} from "@/server/permissions";
 import { record_activity } from "@/server/activity/record-activity";
+import { db } from "@/drizzle/db";
+import { job_listings } from "@/drizzle/schema";
+import { and, eq, isNull } from "drizzle-orm";
+import {
+    active_job_limit_message,
+    check_active_job_limit,
+} from "@/server/billing/entitlements";
 
 const jobIdSchema = z.number();
 
@@ -35,7 +42,16 @@ export const create_job_action = async (
         };
     }
 
-    const { userId } = await requirePermission("job:create");
+    const { userId, orgId } = await requirePermission("job:create");
+
+    // Plan limit: publishing straight to OPEN counts against the org's
+    // active-job limit. Drafts and plain creates (no status) never do.
+    if (opts?.status === "OPEN") {
+        const check = await check_active_job_limit(orgId);
+        if (!check.allowed) {
+            return { error: true, message: active_job_limit_message(check) };
+        }
+    }
 
     const { id } = await create_job_listing({ ...data, userId: String(userId), ...opts });
     // The wizard reuses this action for all three outcomes — the requested
@@ -89,6 +105,13 @@ export const publish_job_draft_action = async (
     }
 
     const { userId, orgId } = await requirePermission("job:create");
+
+    // Plan limit: publishing a draft opens a new active job.
+    const check = await check_active_job_limit(orgId);
+    if (!check.allowed) {
+        return { error: true, message: active_job_limit_message(check) };
+    }
+
     await publish_job_draft(draftId, orgId, { ...data, userId: String(userId) });
     await record_activity({
         action: "job.published",
@@ -100,14 +123,34 @@ export const publish_job_draft_action = async (
 };
 
 export const update_job_action = async (unsafeData: z.infer<typeof updateJobListingSchema>) => {
-    await requirePermission("job:edit");
+    const {orgId} = await requirePermission("job:edit");
     const {success, data} = await updateJobListingSchema.spa(unsafeData);
     if (!success) {
         return {error: true, message: "There was an error updating your product"}
     }
 
-    const {orgId} = await getAuthOrThrow();
     await assertJobBelongsToOrg(data.jobId, orgId);
+
+    // Plan limit: only a transition INTO OPEN opens a new active job.
+    // Editing a job that is already OPEN never re-checks the limit, so
+    // excess OPEN jobs after a downgrade stay editable (and open).
+    if (data.status === "OPEN") {
+        const [current] = await db
+            .select({ status: job_listings.status })
+            .from(job_listings)
+            .where(and(
+                eq(job_listings.id, data.jobId),
+                eq(job_listings.organization, orgId),
+                isNull(job_listings.deleted_at),
+            ))
+            .limit(1);
+        if (current && current.status !== "OPEN") {
+            const check = await check_active_job_limit(orgId);
+            if (!check.allowed) {
+                return {error: true, message: active_job_limit_message(check)};
+            }
+        }
+    }
 
     await update_job_listing(data);
     return {success: true};

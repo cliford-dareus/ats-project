@@ -32,6 +32,11 @@ import {
     type WebhookDeliveryRow,
     type WebhookSubscriptionRow,
 } from "@/server/queries/drizzle/webhook-queries";
+import {
+    feature_upgrade_message,
+    get_org_entitlements,
+    has_plan_feature,
+} from "@/server/billing/entitlements";
 
 const CreateSubscriptionSchema = z.object({
     url: z
@@ -151,6 +156,15 @@ export async function create_webhook_subscription_action(
 > {
     try {
         const { orgId, userId } = await requirePermission("plugin:manage");
+
+        // Plan gate: outbound webhooks are a Pro feature. Listing and
+        // deleting existing subscriptions stay allowed so a downgraded
+        // org can still see and clean up its subscriptions.
+        const ent = await get_org_entitlements(orgId);
+        if (!has_plan_feature(ent, "outbound_webhooks")) {
+            return { ok: false, error: feature_upgrade_message("outbound_webhooks") };
+        }
+
         const parsed = CreateSubscriptionSchema.safeParse(unsafeInput);
         if (!parsed.success) {
             return {
