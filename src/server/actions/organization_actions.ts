@@ -34,6 +34,31 @@ import type { OrgPluginRecord, OrgPluginSettings } from "@/types";
 import { record_activity } from "@/server/activity/record-activity";
 import { db_get_organization_plugins_raw } from "../queries/drizzle/plugin-queries";
 import { AVAILABLE_PLUGINS } from "@/plugins/registry";
+import { PLUGIN_PLAN_FEATURE } from "@/lib/billing/plans";
+import {
+  check_member_limit,
+  feature_upgrade_message,
+  get_org_entitlements,
+  member_limit_message,
+  plugin_allowed,
+} from "@/server/billing/entitlements";
+
+/**
+ * Plan gate for plugin ENABLE transitions. Returns the upgrade message
+ * when the org's effective plan does not include the plugin's plan
+ * feature, or null when enabling is allowed (ungated plugins always
+ * pass). Disabling is never gated. The org always comes from the
+ * session — callers pass the session orgId.
+ */
+async function plugin_enable_blocked_message(
+  orgId: string,
+  pluginId: string,
+): Promise<string | null> {
+  const feature = PLUGIN_PLAN_FEATURE[pluginId];
+  if (!feature) return null;
+  const ent = await get_org_entitlements(orgId);
+  return plugin_allowed(ent, pluginId) ? null : feature_upgrade_message(feature);
+}
 
 export const create_organization_invite = async (
   unsafeData: z.infer<typeof inviteMemberSchema>
@@ -50,6 +75,14 @@ export const create_organization_invite = async (
   // Never trust client organizationId — invitations only for active session org
   if (data.organizationId !== orgId) {
     throw new Error("Cannot invite members to another organization");
+  }
+
+  // Plan cap: memberships + pending invitations count against the
+  // org's member limit. Nobody is removed on downgrade — invites
+  // simply stay blocked until the org is under its cap.
+  const memberCheck = await check_member_limit(orgId);
+  if (!memberCheck.allowed) {
+    throw new Error(member_limit_message(memberCheck));
   }
 
   // Invitees land on onboarding after accepting (Clerk rejects an empty
@@ -220,6 +253,19 @@ export const update_organization_plugins_action = async (
   const priorRecord = await db_get_organization_plugins_raw(orgId);
   const priorSettings = priorRecord.settings?.[pluginId];
 
+  // Plan gate: a settings save that transitions the plugin TO active
+  // (inactive/unset → active) is an enable and must pass the plan
+  // check. Saves that keep an already-active plugin active, deactivate
+  // it, or only touch config/credentials while inactive are not gated
+  // here — the worker dispatch filter stops gated plugins firing after
+  // a downgrade regardless of their stored active flag.
+  if (parsedSettings.data.active === true && priorSettings?.active !== true) {
+    const blocked = await plugin_enable_blocked_message(orgId, pluginId);
+    if (blocked) {
+      return { error: blocked };
+    }
+  }
+
   const result = await update_organization_plugins(orgId, pluginId, parsedSettings.data);
 
   // B7: audit AFTER a successful mutation. Plugins have no numeric id,
@@ -274,6 +320,16 @@ export const toggle_organization_plugin_action = async (
     }
     const { credentials: _ignored, ...rest } = parsedConfig.data;
     toggleConfig = rest;
+  }
+
+  // Plan gate: enabling (install/activate) requires the plugin's plan
+  // feature on the org's effective plan. Disabling/uninstalling is
+  // always allowed.
+  if (Boolean(enabled)) {
+    const blocked = await plugin_enable_blocked_message(orgId, pluginId);
+    if (blocked) {
+      return { error: blocked };
+    }
   }
 
   // Prior settings row, for the audit label only (fresh raw read).

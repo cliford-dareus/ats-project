@@ -6,6 +6,10 @@ import { create_candidate, delete_candidate, get_all_candidates, get_candidate_b
 import { CANDIDATE_LIST_SORTS, CandidateListSort } from "@/server/queries/drizzle/candidates";
 import { record_activity } from "@/server/activity/record-activity";
 import { send_rejection_emails_for_candidate } from "@/server/email/rejection";
+import {
+    candidate_limit_message,
+    check_candidate_limit,
+} from "@/server/billing/entitlements";
 import { z } from "zod";
 import { CANDIDATE_STATUS, filterCandidateSchema, newCandidateFormSchema, updateCandidateSchema } from "@/zod";
 import { db } from "@/drizzle/db";
@@ -30,6 +34,14 @@ export const create_candidate_action = async (unsafeData: z.infer<typeof newCand
     const [org] = await get_organization_by_id(orgId);
     if (!org) {
         return { error: true, message: "Organization not found" }
+    }
+
+    // Plan cap: recruiter-side candidate creation is hard-blocked at
+    // the org's candidate limit (public applications are soft-capped
+    // instead — they are never blocked).
+    const limitCheck = await check_candidate_limit(orgId);
+    if (!limitCheck.allowed) {
+        return { error: true, message: candidate_limit_message(limitCheck) }
     }
 
     return await create_candidate({

@@ -1,7 +1,7 @@
 "use server";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// server/actions/whatsapp-actions.ts — WhatsApp Business messaging via
+// WhatsApp Business messaging via
 // Twilio's WhatsApp API.
 //
 // Tenant rule, as everywhere: the org ALWAYS comes from the Clerk session

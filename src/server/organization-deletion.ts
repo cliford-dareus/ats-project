@@ -9,12 +9,15 @@ import {
     job_listings,
     job_technologies,
     org_api_keys,
+    org_billing,
     org_to_department,
+    org_usage,
     organization,
     organization_member,
     score_cards,
     stages,
 } from "@/drizzle/schema";
+import { cancel_stripe_subscription_best_effort } from "@/lib/billing/stripe";
 import { revalidateDbCache } from "@/lib/cache";
 import mongodb from "@/lib/mongodb";
 import Attachment from "@/models/attachments";
@@ -38,6 +41,8 @@ export interface OrganizationDeletionCounts {
     org_to_department: number;
     organization_member: number;
     api_keys: number;
+    billing: number;
+    usage: number;
     organization: number;
     // Mongo collections.
     candidate_details: number;
@@ -58,8 +63,10 @@ export interface OrganizationDeletionCounts {
  * What is deleted:
  * - Drizzle: score_cards, interviews, applications, job_technologies,
  *   automation_rules, stages, attachments, job_listings, candidates,
- *   org_to_department, organization_member, org API keys, then the
- *   organization row.
+ *   org_to_department, organization_member, org API keys, billing
+ *   mirror + usage counters, then the organization row. The org's
+ *   Stripe subscription is cancelled first (best-effort, outside the
+ *   transaction).
  *   Deletes run in one transaction, ordered so foreign keys are respected:
  *   applications must go before job_listings/stages/candidates because
  *   applications.job_id and applications.current_stage_id have no
@@ -84,6 +91,23 @@ export interface OrganizationDeletionCounts {
 export const delete_organization_data = async (
     organization_id: string,
 ): Promise<OrganizationDeletionCounts> => {
+    // ── Stripe: cancel the subscription BEFORE deleting rows ────────────────
+    // External call, deliberately outside the DB transaction below: a
+    // Stripe failure (or slow response) must never block or roll back
+    // removing the org's data, and Clerk webhook retries stay safe
+    // because cancelling an already-canceled subscription is a no-op
+    // error we swallow. The subscription id is read from our own
+    // org_billing mirror — never from the request.
+    const [billing_row] = await db
+        .select({ stripe_subscription_id: org_billing.stripe_subscription_id })
+        .from(org_billing)
+        .where(eq(org_billing.organization, organization_id))
+        .limit(1);
+    await cancel_stripe_subscription_best_effort(
+        billing_row?.stripe_subscription_id,
+        organization_id,
+    );
+
     // ── MySQL: collect the org's ids, then delete in FK-safe order ──────────
     const { counts, candidate_ids } = await db.transaction(
         async (trx) => {
@@ -132,6 +156,8 @@ export const delete_organization_data = async (
                 org_to_department: 0,
                 organization_member: 0,
                 api_keys: 0,
+                billing: 0,
+                usage: 0,
                 organization: 0,
             };
 
@@ -221,7 +247,22 @@ export const delete_organization_data = async (
                 .where(eq(org_api_keys.organization, organization_id));
             counts.api_keys = api_keys_result.affectedRows;
 
-            // 13. The organization row itself.
+            // 13. Billing mirror + usage counters — same explicit-delete
+            // treatment as API keys (FKs cascade, but counts stay exact
+            // and no billing row survives a partially-failed delete).
+            // The Stripe subscription was already cancelled above,
+            // outside this transaction.
+            const [billing_result] = await trx
+                .delete(org_billing)
+                .where(eq(org_billing.organization, organization_id));
+            counts.billing = billing_result.affectedRows;
+
+            const [usage_result] = await trx
+                .delete(org_usage)
+                .where(eq(org_usage.organization, organization_id));
+            counts.usage = usage_result.affectedRows;
+
+            // 14. The organization row itself.
             const [org_result] = await trx
                 .delete(organization)
                 .where(eq(organization.clerk_id, organization_id));

@@ -1,7 +1,7 @@
 "use server";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// server/actions/zoom-actions.ts — Zoom video-interview scheduling.
+// Zoom video-interview scheduling.
 //
 // Tenant rule, as everywhere: the org ALWAYS comes from the Clerk session
 // (getAuthOrThrow) — no client-supplied orgId is ever trusted. The

@@ -40,7 +40,7 @@ const Layout = async ({ children }: Props) => {
     const orgProfileComplete = !!orgRow?.logo_url?.trim() && !!orgRow?.tagline?.trim();
 
     return (
-        <div className="relative min-h-screen w-full bg-background text-foreground antialiased">
+        <div className="app-theme relative min-h-screen w-full bg-background text-foreground antialiased">
             {/* Subtle architectural grid & ambient glow */}
             <div
                 aria-hidden="true"

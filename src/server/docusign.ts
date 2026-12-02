@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// server/docusign.ts — DocuSign eSignature REST API v2.1 client (server-only).
+// DocuSign eSignature REST API v2.1 client (server-only).
 //
 // Auth: JWT grant (OAuth 2.0) — the server-to-server flow. DocuSign's
 // Authorization Code grant needs a human at a browser to log in and a

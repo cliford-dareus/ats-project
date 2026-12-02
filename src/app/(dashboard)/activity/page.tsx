@@ -4,6 +4,7 @@ import {
     ArrowRight,
     BriefcaseBusiness,
     Calendar,
+    CreditCard,
     FileUser,
     History,
     Plug,
@@ -25,6 +26,7 @@ const ENTITY_ICONS: Record<ActivityLogEntry["entity_type"], React.ComponentType<
     // Plugin entries never carry an entity_href (no plugin detail page),
     // so the feed renders them with no View button.
     plugin: Plug,
+    billing: CreditCard,
 };
 
 type Props = {

@@ -1,7 +1,7 @@
 "use server";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// server/actions/twilio-actions.ts — Twilio SMS candidate messaging.
+// Twilio SMS candidate messaging.
 //
 // Tenant rule, as everywhere: the org ALWAYS comes from the Clerk session
 // (getAuthOrThrow / requirePermission) and the application is proven to

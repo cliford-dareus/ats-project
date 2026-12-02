@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// server/twilio.ts — Twilio Programmable SMS REST client (server-only).
+// Twilio Programmable SMS REST client (server-only).
 //
 // Auth: HTTP Basic with the Account SID as the username and the Auth Token
 // as the password (`Authorization: Basic base64(sid + ":" + token)`).

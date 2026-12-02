@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// server/sterling.ts — Sterling (First Advantage) API v2 client (server-only).
+// Sterling (First Advantage) API v2 client (server-only).
 //
 // Auth: OAuth2 client credentials — NOT a single API key. POST /oauth with
 // HTTP Basic base64(client_id:client_secret) and
