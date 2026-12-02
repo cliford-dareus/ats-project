@@ -104,13 +104,13 @@ abstract class SlackPostIntegration implements ATSIntegration {
 class StageChangedIntegration extends SlackPostIntegration {
     readonly id = "slack-stage-changed";
     readonly name = "Slack Stage Change";
-    readonly description = "Posts to Slack when a candidate moves to another pipeline stage.";
+    readonly description = "Posts to Slack when an automation rule fires this integration on a stage change.";
 
     getSupportedTriggers(): SmartTrigger[] {
         return [{
             id: "slack-on-stage-changed",
             name: "Post Stage Moves to Slack",
-            description: "Post a message when a candidate moves stages.",
+            description: "Post a message when an automation rule fires on a stage change.",
             on: ["stage_changed"],
         }];
     }
@@ -131,7 +131,7 @@ class StageChangedIntegration extends SlackPostIntegration {
 class CandidateAppliedIntegration extends SlackPostIntegration {
     readonly id = "slack-candidate-applied";
     readonly name = "Slack New Application";
-    readonly description = "Posts to Slack when a candidate applies for a job.";
+    readonly description = "Posts to Slack when a candidate applies for a job, while this toggle is on.";
 
     getSupportedTriggers(): SmartTrigger[] {
         return [{
@@ -155,7 +155,7 @@ class CandidateAppliedIntegration extends SlackPostIntegration {
 export class SlackProvider implements ATSPluginProvider {
     readonly id = "slack-notify";
     readonly name = "Slack Notifications";
-    readonly description = "Post to Slack channels when candidates move stages or key events fire.";
+    readonly description = "Post to Slack when a candidate applies (toggle below) or when an automation rule fires the integration on stage change.";
     readonly capabilities: PluginCapability[] = ["communication"];
     readonly providerColor = "#4a154b";
 

@@ -80,6 +80,16 @@ export const update_organization_plugins = async (orgId: string, pluginId: strin
             const next_settings: OrgPluginSettings = {
                 ...existing_settings,
                 ...incoming_settings,
+                // Config merges key-by-key instead of replacing wholesale:
+                // an omitted key keeps its stored value, while an explicit
+                // "" clears it (Slack/Teams channel, Twilio sender number).
+                // Wholesale replacement both resurrected cleared values
+                // (clients spread the stored config back in) and wiped
+                // keys a save didn't mention.
+                config:
+                    incoming_settings.config !== undefined
+                        ? { ...(existing_settings.config ?? {}), ...incoming_settings.config }
+                        : existing_settings.config,
                 credentials: resolve_saved_plugin_credentials(
                     existing_settings.credentials,
                     incoming_settings.credentials,
@@ -88,6 +98,9 @@ export const update_organization_plugins = async (orgId: string, pluginId: strin
             };
             if (next_settings.credentials === undefined) {
                 delete next_settings.credentials;
+            }
+            if (next_settings.config === undefined) {
+                delete next_settings.config;
             }
 
             const updatedPlugins: OrgPluginRecord = {
@@ -162,7 +175,20 @@ export const toggle_organization_plugin = async (orgId: string, enabled: boolean
 
             const existing_settings = (pluginsData.settings?.[pluginId] ?? {}) as OrgPluginSettings;
             const updatedSettings = enabled
-                ? { ...pluginsData.settings, [pluginId]: { ...existing_settings, ...config, active: true } }
+                ? {
+                    ...pluginsData.settings,
+                    [pluginId]: {
+                        ...existing_settings,
+                        ...config,
+                        // Same key-by-key config merge as the settings save:
+                        // an omitted key keeps its stored value, "" clears.
+                        config:
+                            config?.config !== undefined
+                                ? { ...(existing_settings.config ?? {}), ...config.config }
+                                : existing_settings.config,
+                        active: true,
+                    },
+                }
                 : {
                     ...pluginsData.settings,
                     [pluginId]: {

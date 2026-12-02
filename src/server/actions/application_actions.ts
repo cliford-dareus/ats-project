@@ -15,7 +15,7 @@ import { z } from "zod";
 import { applicationFormSchema, filterApplicationsSchema, moveAndReorderApplicationSchema, screeningAnswerInputSchema, updateApplicationSchema, updateApplicationStageSchema } from "@/zod";
 import { db } from "@/drizzle/db";
 import { applications, candidates, stages } from "@/drizzle/schema";
-import { send_application_confirmation_with_portal_link } from "@/server/portal/portal-service";
+import { send_application_confirmation_with_portal_link, send_portal_link_for_candidate } from "@/server/portal/portal-service";
 import { and, eq } from "drizzle-orm";
 import { fire_stage_changed_webhooks } from "@/lib/webhooks/enqueue";
 
@@ -127,7 +127,74 @@ export const create_application_for_candidate_action = async (unsafeData: { jobI
     }
     await requirePermission("application:create");
 
-    return await create_application_for_candidate_db(parsed.data.jobId, parsed.data.candidateId, orgId);
+    const result = await create_application_for_candidate_db(parsed.data.jobId, parsed.data.candidateId, orgId);
+    if (!result.success) return result;
+
+    // Quick-add sends the candidate their portal link (template
+    // portal_link) so a manually added candidate can track the
+    // application like a public applicant. Best-effort: a mail
+    // failure never fails the quick-add. (Bulk import sends no
+    // email — imported candidates are not contacted automatically.)
+    let email_sent = false;
+    try {
+        const sent = await send_portal_link_for_candidate(
+            parsed.data.candidateId,
+            orgId,
+            result.application_id,
+        );
+        email_sent = sent.success;
+        if (!sent.success) {
+            console.warn("[application] Quick-add portal email not sent:", sent.error);
+        }
+    } catch (err) {
+        console.warn("[application] Quick-add portal email failed:", (err as Error).message);
+    }
+    return { ...result, email_sent };
+};
+
+/**
+ * Flip an application's do-not-contact flag. Application-scoped,
+ * application:edit (the neighboring update action's permission).
+ * Outreach paths (manual/automation mail, SMS, WhatsApp, rejection
+ * email) honor it; transactional mail is exempt by design.
+ */
+export const set_can_contact_action = async (applicationId: number, canContact: boolean) => {
+    const { userId, orgId } = await auth();
+    const parsed = z.object({
+        applicationId: z.number().int().positive(),
+        canContact: z.boolean(),
+    }).safeParse({ applicationId, canContact });
+    const allowed = await canEditApplication();
+
+    if (!userId || !orgId || !parsed.success || !allowed) {
+        return { error: true, message: "There was an error updating contact preferences" };
+    }
+
+    const [application] = await db
+        .select({ candidateName: candidates.name })
+        .from(applications)
+        .innerJoin(candidates, eq(candidates.id, applications.candidate))
+        .where(and(eq(applications.id, parsed.data.applicationId), eq(applications.organization, orgId)))
+        .limit(1);
+    if (!application) {
+        return { error: true, message: "Application not found" };
+    }
+
+    await db
+        .update(applications)
+        .set({ can_contact: parsed.data.canContact })
+        .where(and(eq(applications.id, parsed.data.applicationId), eq(applications.organization, orgId)));
+
+    await record_activity({
+        action: "application.can_contact_changed",
+        entity_type: "application",
+        entity_id: parsed.data.applicationId,
+        summary: parsed.data.canContact
+            ? `Marked ${application.candidateName} contactable again`
+            : `Marked ${application.candidateName} do-not-contact`,
+    });
+
+    return { success: true, can_contact: parsed.data.canContact };
 };
 
 export const update_application_action = async (unsafeData: z.infer<typeof updateApplicationSchema>) => {

@@ -161,6 +161,10 @@ const ApplicationInterviewCard = ({ applicationResult }: Props) => {
     const [cancelReason, setCancelReason] = useState("");
     const [isCancelling, setIsCancelling] = useState(false);
     const [cancelError, setCancelError] = useState<string | null>(null);
+    // The interview cancelled but the cancellation email failed — the
+    // dialog stays open with a warning instead of implying the
+    // candidate was notified.
+    const [cancelEmailFailed, setCancelEmailFailed] = useState(false);
     const [interviewers, setInterviewers] = useState<
         { id: string | number; name: string | null; email: string | null }[]
     >([]);
@@ -193,13 +197,17 @@ const ApplicationInterviewCard = ({ applicationResult }: Props) => {
         setIsCancelling(true);
         setCancelError(null);
         try {
-            await cancel_interview_action({
+            const result = await cancel_interview_action({
                 interviewId: interview.id,
                 reason: cancelReason.trim() || undefined,
             });
-            setIsCancelOpen(false);
             setCancelReason("");
             router.refresh();
+            if (result.email_sent === false) {
+                setCancelEmailFailed(true);
+            } else {
+                setIsCancelOpen(false);
+            }
         } catch (err) {
             setCancelError(
                 err instanceof Error
@@ -386,7 +394,10 @@ const ApplicationInterviewCard = ({ applicationResult }: Props) => {
                 open={isCancelOpen}
                 onOpenChange={(open) => {
                     setIsCancelOpen(open);
-                    if (!open) setCancelError(null);
+                    if (!open) {
+                        setCancelError(null);
+                        setCancelEmailFailed(false);
+                    }
                 }}
             >
                 <DialogContent className="sm:max-w-md">
@@ -419,6 +430,12 @@ const ApplicationInterviewCard = ({ applicationResult }: Props) => {
                                 {cancelError}
                             </p>
                         )}
+                        {cancelEmailFailed && (
+                            <p className="text-sm text-amber-700 bg-amber-50 border border-amber-100 rounded-xl px-3 py-2">
+                                Interview cancelled, but the cancellation email
+                                failed to send — let the candidate know manually.
+                            </p>
+                        )}
                         <div className="flex gap-2">
                             <Button
                                 variant="outline"
@@ -426,17 +443,26 @@ const ApplicationInterviewCard = ({ applicationResult }: Props) => {
                                 onClick={() => setIsCancelOpen(false)}
                                 disabled={isCancelling}
                             >
-                                Keep interview
+                                {cancelEmailFailed ? "Dismiss" : "Keep interview"}
                             </Button>
-                            <Button
-                                className="flex-1 bg-red-600 hover:bg-red-700 text-white"
-                                onClick={handleCancel}
-                                disabled={isCancelling}
-                            >
-                                {isCancelling
-                                    ? "Cancelling…"
-                                    : "Cancel interview"}
-                            </Button>
+                            {cancelEmailFailed ? (
+                                <Button
+                                    className="flex-1"
+                                    onClick={() => setIsCancelOpen(false)}
+                                >
+                                    Close
+                                </Button>
+                            ) : (
+                                <Button
+                                    className="flex-1 bg-red-600 hover:bg-red-700 text-white"
+                                    onClick={handleCancel}
+                                    disabled={isCancelling}
+                                >
+                                    {isCancelling
+                                        ? "Cancelling…"
+                                        : "Cancel interview"}
+                                </Button>
+                            )}
                         </div>
                     </div>
                 </DialogContent>

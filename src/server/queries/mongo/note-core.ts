@@ -12,12 +12,12 @@ import { db } from "@/drizzle/db";
 import { candidates, usersTable } from "@/drizzle/schema";
 import { CACHE_TAGS, revalidateDbCache } from "@/lib/cache";
 import mongodb from "@/lib/mongodb";
-import { sendEmail } from "@/lib/resend";
+import { get_app_url } from "@/lib/marketing";
 import Note from "@/models/notes";
-import Thread from "@/models/threads";
+import { send_org_email } from "@/server/email/org-mailer";
 import { db_get_org_members_by_ids } from "@/server/queries/drizzle/organization";
 import { create_notifications_db } from "@/server/queries/mongo/notifications";
-import { db_get_organization_plugins } from "@/server/queries/drizzle/plugin-queries";
+import { thread_last_message, upsert_candidate_thread } from "@/server/queries/mongo/thread";
 import { eq } from "drizzle-orm";
 
 type NoteMention = {
@@ -49,13 +49,6 @@ const verify_note_mentions = async (orgId: string, mentions: NoteMention[]): Pro
         });
 };
 
-const escapeHtml = (value: string) =>
-    value
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
-
 export type NoteMentionNotificationInput = {
     orgId: string;
     authorId: string;
@@ -69,9 +62,9 @@ export type NoteMentionNotificationInput = {
 /**
  * ── Mention notification hook ────────────────────────────────────────────────
  * Notifies org members mentioned in a note via in-app notifications and email.
- * In-app notifications are always created. Email is sent via Resend — the org's
- * configured Resend plugin key when present, otherwise RESEND_API_KEY from the
- * environment. Only users verified as members of the org are notified
+ * In-app notifications are always created. Email is sent via
+ * send_org_email (the one mail path). Only users verified as members
+ * of the org are notified
  * (callers must pass the output of verify_note_mentions), and the author is
  * never notified. Best-effort: failures are logged and never fail note creation.
  * When no Resend key is configured, only in-app notifications are created.
@@ -109,48 +102,35 @@ export const notify_mentioned_users = async ({
         console.warn("[notes] Failed to create in-app mention notifications", error);
     }
 
-    const plugins = await db_get_organization_plugins(orgId);
-    const resendSettings = plugins.settings?.["resend"];
-    const apiKey = resendSettings?.credentials?.apiKey || process.env.RESEND_API_KEY;
-    if (!apiKey) {
-        console.warn("[notes] No Resend API key configured — mention emails skipped");
-        return { notified: members.length, skipped: "no-api-key" };
-    }
-
-    const fromAddress =
-        (resendSettings?.config?.fromAddress as string | undefined) ||
-        process.env.RESEND_FROM_EMAIL ||
-        "recruiting@aplico.online";
-    const companyName =
-        (resendSettings?.config?.companyName as string | undefined) || "Applico";
-    const rootDomain = process.env.NEXT_PUBLIC_ROOT_DOMAIN ?? "aplico.online";
-    const noteUrl = `https://app.${rootDomain}/candidates/${candidateId}`;
-
+    // Mention emails go through the one mail path (log-first,
+    // fail-closed). Per-member failures are tolerated: one bad
+    // address never blocks the others or the note itself.
+    const noteUrl = `${get_app_url()}/candidates/${candidateId}`;
     let notified = 0;
     for (const member of members) {
-        try {
-            const html = `
-                <p style="margin:0 0 12px;line-height:1.6">Hi ${escapeHtml(member.name.split(" ")[0] || member.name)},</p>
-                <p style="margin:0 0 12px;line-height:1.6"><strong>${escapeHtml(authorName)}</strong> mentioned you in a note about candidate <strong>${escapeHtml(candidateName)}</strong>:</p>
-                <blockquote style="margin:0 0 12px;padding:12px 16px;background:#f4f4f5;border-left:3px solid #18181b;line-height:1.6">${escapeHtml(noteText)}</blockquote>
-                <p style="margin:0 0 12px;line-height:1.6"><a href="${noteUrl}">View the candidate</a></p>
-                <p style="margin:0;line-height:1.6;color:#71717a">— ${escapeHtml(companyName)} Talent Team</p>
-            `;
-
-            await sendEmail({
-                apiKey,
-                from: `${companyName} Recruiting <${fromAddress}>`,
-                to: member.email,
-                subject: `${authorName} mentioned you in a note about ${candidateName}`,
-                html,
-                tags: [
-                    { name: "event", value: "note_mention" },
-                    { name: "org", value: orgId },
-                ],
-            });
+        const result = await send_org_email({
+            orgId,
+            to: member.email,
+            toName: member.name,
+            subject: `${authorName} mentioned you in a note about ${candidateName}`,
+            text: [
+                `Hi ${member.name.split(" ")[0] || member.name},`,
+                "",
+                `${authorName} mentioned you in a note about candidate ${candidateName}:`,
+                "",
+                noteText,
+                "",
+                `View the candidate: ${noteUrl}`,
+            ].join("\n"),
+            type: "other",
+            candidateId,
+            sentBy: authorId !== "system" ? authorId : undefined,
+            authorName,
+        });
+        if (result.success) {
             notified += 1;
-        } catch (error) {
-            console.warn(`[notes] Failed to notify mentioned user ${member.id}`, error);
+        } else {
+            console.warn(`[notes] Failed to notify mentioned user ${member.id}: ${result.error}`);
         }
     }
 
@@ -185,7 +165,7 @@ export async function create_note_record({
     orgId: string;
     userId: string;
     data: NoteRecordData;
-}): Promise<string> {
+}): Promise<{ id: string; text: string; author: string; created_by: string; created_at: string; mentions: NoteMention[] }> {
     await mongodb();
 
     // Resolve the author. "system" is the automation actor (BullMQ worker
@@ -216,33 +196,16 @@ export async function create_note_record({
         author: authorName,
     });
 
-    // check if the candidate already has a thread with the organization
-    const existingThread = await Thread.findOne({
-        organization_id: orgId,
-        candidate_id: data.candidate_id,
+    // Attach the note to the candidate's thread (upsert — creates the
+    // thread with DB-resolved facts when this is the first contact).
+    await upsert_candidate_thread({
+        orgId,
+        candidateId: data.candidate_id,
+        lastMessage: thread_last_message(undefined, data.text),
+        noteId: String(createdNote._id),
+        fallbackName: candidate.name,
+        fallbackEmail: candidate.email,
     });
-
-    if (existingThread) {
-        // add the note to the existing thread
-        await Thread.updateOne(
-            { _id: existingThread._id },
-            { $push: { notes: createdNote._id } },
-        );
-
-    } else {
-        // create a new thread (Thread requires non-empty name/avatar/role/status)
-        await Thread.create({
-            organization_id: orgId,
-            candidate_id: data.candidate_id,
-            candidate_name: candidate.name,
-            candidate_avatar: "default-avatar.png",
-            candidate_role: "Candidate",
-            candidate_status: candidate.status ?? "ACTIVE",
-            last_message: data.text,
-            last_timestamp: new Date(),
-            notes: [createdNote._id],
-        });
-    }
 
     revalidateDbCache({
         tag: CACHE_TAGS.applications,
@@ -260,5 +223,12 @@ export async function create_note_record({
         candidateName: candidate.name,
     }).catch((error) => console.warn("[notes] mention notification failed", error));
 
-    return "Note created successfully...";
+    return {
+        id: String(createdNote._id),
+        text: createdNote.text,
+        author: authorName,
+        created_by: authorId,
+        created_at: (createdNote.created_at ?? new Date()).toISOString(),
+        mentions: verifiedMentions,
+    };
 }

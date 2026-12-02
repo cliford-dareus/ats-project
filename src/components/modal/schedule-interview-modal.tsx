@@ -106,6 +106,11 @@ const ScheduleInterviewModal = ({
     const [holdLink, setHoldLink] = useState<string | null>(null);
     const [holdEmailSent, setHoldEmailSent] = useState(false);
     const [holdEmail, setHoldEmail] = useState<string | null>(null);
+    // Set when the interview was created but the invite email failed:
+    // the modal stays open with a warning + copyable join link instead
+    // of closing as if everything succeeded.
+    const [emailWarning, setEmailWarning] = useState<{ link: string | null } | null>(null);
+    const [warningLinkCopied, setWarningLinkCopied] = useState(false);
 
     // D4 — interviewer picker. Members load when the modal opens; a load
     // failure (e.g. no "member:view") degrades to an honest note and
@@ -183,6 +188,8 @@ const ScheduleInterviewModal = ({
         setError(null);
         setHoldEmailSent(false);
         setHoldEmail(null);
+        setEmailWarning(null);
+        setWarningLinkCopied(false);
         setSelectedInterviewerIds([]);
         setAvailability({ status: "idle" });
         setScheduleAnyway(false);
@@ -427,6 +434,10 @@ const ScheduleInterviewModal = ({
         setHoldLink(null);
         setHoldEmailSent(false);
         setHoldEmail(null);
+        setEmailWarning(null);
+        setWarningLinkCopied(false);
+        setEmailWarning(null);
+        setWarningLinkCopied(false);
 
         const startDateTime = new Date(`${data.date}T${data.time}:00Z`);
         const endDateTime = new Date(
@@ -463,7 +474,7 @@ const ScheduleInterviewModal = ({
                     return;
                 }
                 try {
-                    await create_zoom_interview_action({
+                    const zoomResult = await create_zoom_interview_action({
                         applicationId: application.id,
                         job_id: application.job_id,
                         job_name: jobDetails.jobName,
@@ -475,7 +486,11 @@ const ScheduleInterviewModal = ({
                         location: data.type,
                         interviewer_ids: selectedInterviewerIds,
                     });
-                    setIsOpen(false);
+                    if (zoomResult.email_sent === false) {
+                        setEmailWarning({ link: zoomResult.joinUrl ?? null });
+                    } else {
+                        setIsOpen(false);
+                    }
                 } catch (zoomErr) {
                     // The real Zoom error is surfaced, nothing was created.
                     setError((zoomErr as Error).message);
@@ -492,7 +507,7 @@ const ScheduleInterviewModal = ({
                     return;
                 }
                 try {
-                    await create_calendly_interview_action({
+                    const calendlyResult = await create_calendly_interview_action({
                         applicationId: application.id,
                         job_id: application.job_id,
                         job_name: jobDetails.jobName,
@@ -507,7 +522,13 @@ const ScheduleInterviewModal = ({
                         eventTypeName: selectedEventType.name,
                         eventTypeSchedulingUrl: selectedEventType.schedulingUrl,
                     });
-                    setIsOpen(false);
+                    if (calendlyResult.email_sent === false) {
+                        setEmailWarning({
+                            link: calendlyResult.joinUrl ?? calendlyResult.schedulingUrl ?? calendlyResult.rescheduleUrl ?? null,
+                        });
+                    } else {
+                        setIsOpen(false);
+                    }
                 } catch (calErr) {
                     // The real Calendly error is surfaced, nothing was
                     // created — and the event type's public booking link
@@ -560,9 +581,6 @@ const ScheduleInterviewModal = ({
                 const res = await create_interview_hold_action({
                     applicationId: application.id,
                     job_id: application.job_id,
-                    job_name: jobDetails.jobName,
-                    candidate_name: candidateName,
-                    candidate_email: candidateEmail,
                     start_at: startDateTime,
                     end_at: endDateTime,
                     type: data.type,
@@ -611,8 +629,12 @@ const ScheduleInterviewModal = ({
                         : {}),
                 } as z.infer<typeof newInterviewSchema>;
 
-                await create_interview_action(payload);
-                setIsOpen(false);
+                const directResult = await create_interview_action(payload);
+                if (directResult.email_sent === false) {
+                    setEmailWarning({ link: cal?.meetLink ? cal.meetLink : null });
+                } else {
+                    setIsOpen(false);
+                }
             } else {
                 setError(cal.error || "Failed to schedule interview");
             }
@@ -626,6 +648,12 @@ const ScheduleInterviewModal = ({
     const copyLink = async () => {
         if (!holdLink) return;
         await navigator.clipboard.writeText(holdLink);
+    };
+
+    const copyWarningLink = async () => {
+        if (!emailWarning?.link) return;
+        await navigator.clipboard.writeText(emailWarning.link);
+        setWarningLinkCopied(true);
     };
 
     return (
@@ -654,7 +682,38 @@ const ScheduleInterviewModal = ({
                     </div>
                 </DialogHeader>
 
-                {holdLink ? (
+                {emailWarning ? (
+                    <div className="space-y-4">
+                        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 space-y-2">
+                            <div className="flex items-center gap-2 text-amber-800 font-semibold text-sm">
+                                <AlertCircle className="size-4" />
+                                Interview scheduled — invite email failed
+                            </div>
+                            <p className="text-xs text-amber-700 leading-relaxed">
+                                The interview is booked, but the invite email failed to
+                                send — share the details with the candidate manually.
+                            </p>
+                        </div>
+                        {emailWarning.link && (
+                            <div className="flex gap-2">
+                                <Input readOnly value={emailWarning.link} className="text-xs rounded-xl" />
+                                <Button type="button" variant="outline" onClick={copyWarningLink} className="rounded-xl shrink-0">
+                                    <Copy className="size-4" />
+                                </Button>
+                            </div>
+                        )}
+                        {warningLinkCopied && (
+                            <p className="text-xs text-zinc-500">Join link copied.</p>
+                        )}
+                        <Button
+                            type="button"
+                            className="w-full rounded-xl"
+                            onClick={() => setIsOpen(false)}
+                        >
+                            Done
+                        </Button>
+                    </div>
+                ) : holdLink ? (
                     <div className="space-y-4">
                         <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 space-y-2">
                             <div className="flex items-center gap-2 text-emerald-800 font-semibold text-sm">

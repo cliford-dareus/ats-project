@@ -15,8 +15,10 @@ import { ApplicationResponseType, StageResponseType } from "@/types";
 import { AlertCircle, CheckCircle, ChevronDown, Clock, MessageSquare, UserCheck, UserX, XCircle } from "lucide-react";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { update_application_stage_action } from "@/server/actions/application_actions";
 import { update_candidate_action } from "@/server/actions/candidates-actions";
+import { rejection_email_message } from "@/lib/rejection-email";
 import { create_note } from "@/server/queries/mongo/note";
 import { useHasPermission } from "@/lib/use-permission";
 import ResendPortalLinkButton from "./resend-portal-link";
@@ -120,7 +122,12 @@ const AppicationHeader = ({ applicationResult, stages }: Props) => {
                 router.refresh();
                 return;
             }
-            setConfirmation(`Candidate rejected: ${reason}`);
+            const emailMessage = rejection_email_message(result);
+            setConfirmation(
+                emailMessage
+                    ? `Candidate rejected: ${reason}. ${emailMessage}.`
+                    : `Candidate rejected: ${reason}`,
+            );
             router.refresh();
         } catch (err) {
             setError((err as Error).message || "Failed to reject the candidate");
@@ -151,13 +158,24 @@ const AppicationHeader = ({ applicationResult, stages }: Props) => {
                     disabled={!canEditCandidate}
                 />
 
-                <a
-                    href={`mailto:${applicationResult.candidate_email}`}
-                    className="px-4 !py-2 border border-border rounded-lg text-[10px] uppercase tracking-widest font-bold text-muted-foreground hover:bg-muted transition-all flex items-center gap-2"
-                >
-                    <MessageSquare size={14} />
-                    Message
-                </a>
+                {applicationResult.can_contact ? (
+                    <Link
+                        href={`/communication?compose=${applicationResult.candidate_id}`}
+                        className="px-4 !py-2 border border-border rounded-lg text-[10px] uppercase tracking-widest font-bold text-muted-foreground hover:bg-muted transition-all flex items-center gap-2"
+                    >
+                        <MessageSquare size={14} />
+                        Message
+                    </Link>
+                ) : (
+                    <span
+                        aria-disabled="true"
+                        title="Do not contact is set for this application"
+                        className="px-4 !py-2 border border-border rounded-lg text-[10px] uppercase tracking-widest font-bold text-muted-foreground opacity-50 cursor-not-allowed flex items-center gap-2"
+                    >
+                        <MessageSquare size={14} />
+                        Message
+                    </span>
+                )}
 
                 <div className="flex">
                     <DropdownMenu>
@@ -223,6 +241,11 @@ const AppicationHeader = ({ applicationResult, stages }: Props) => {
                 </div>
             </div>
         </div>
+            {!applicationResult.can_contact && (
+                <p className="text-xs text-muted-foreground max-w-sm self-end">
+                    Do not contact is set — messaging is disabled for this application.
+                </p>
+            )}
             {error && (
                 <p className="flex items-start gap-1 text-xs text-red-600 max-w-sm self-end">
                     <AlertCircle size={14} className="mt-0.5 shrink-0" />

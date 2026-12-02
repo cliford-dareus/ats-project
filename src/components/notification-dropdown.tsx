@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState, useCallback } from "react";
-import { Bell, Mail, Zap, CheckCheck, Loader2 } from "lucide-react";
+import { Bell, CheckCheck, Loader2 } from "lucide-react";
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -11,6 +11,8 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import Link from "next/link";
 import { get_my_notifications_action, mark_notifications_read_action } from "@/server/actions/notification-actions";
+import { NotificationKindIcon } from "@/components/notification-kind-icon";
+import { time_ago } from "@/lib/activity-labels";
 
 type NotificationItem = {
     _id: string;
@@ -26,45 +28,26 @@ type NotificationItem = {
 type NotificationState = {
     items: NotificationItem[];
     unread: number;
+    total: number;
 };
-
-const KIND_ICONS: Record<string, React.ReactNode> = {
-    mention: <Mail className="h-4 w-4 text-blue-500" />,
-    automation: <Zap className="h-4 w-4 text-amber-500" />,
-    interview_confirmed: <CheckCheck className="h-4 w-4 text-emerald-500" />,
-    interview_declined: <CheckCheck className="h-4 w-4 text-red-500" />,
-    system: <Bell className="h-4 w-4 text-gray-500" />,
-};
-
-function timeAgo(dateString: string): string {
-    const now = new Date();
-    const date = new Date(dateString);
-    const diffMs = now.getTime() - date.getTime();
-    const diffSec = Math.floor(diffMs / 1000);
-    if (diffSec < 60) return "just now";
-    const diffMin = Math.floor(diffSec / 60);
-    if (diffMin < 60) return `${diffMin}m ago`;
-    const diffHr = Math.floor(diffMin / 60);
-    if (diffHr < 24) return `${diffHr}h ago`;
-    const diffDay = Math.floor(diffHr / 24);
-    if (diffDay < 7) return `${diffDay}d ago`;
-    return date.toLocaleDateString();
-}
 
 export default function NotificationDropdown() {
-    const [notifications, setNotifications] = useState<NotificationState>({ items: [], unread: 0 });
+    const [notifications, setNotifications] = useState<NotificationState>({ items: [], unread: 0, total: 0 });
     const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState(false);
     const [markingRead, setMarkingRead] = useState(false);
     const [open, setOpen] = useState(false);
 
     const fetchNotifications = useCallback(async () => {
         try {
-            const result = await get_my_notifications_action();
+            const result = await get_my_notifications_action({ limit: 20, offset: 0 });
             if (result && "items" in result) {
                 setNotifications(result as NotificationState);
+                setLoadError(false);
             }
         } catch (error) {
             console.warn("[NotificationDropdown] Failed to fetch notifications", error);
+            setLoadError(true);
         } finally {
             setLoading(false);
         }
@@ -91,8 +74,13 @@ export default function NotificationDropdown() {
         if (markingRead) return;
         setMarkingRead(true);
         try {
-            await mark_notifications_read_action();
-            fetchNotifications();
+            // Explicit ids for the unread items we can see; the empty-ids
+            // contract (all unread) stays available server-side, but the
+            // dropdown only claims what it loaded. Unread beyond the
+            // first page are handled on /notifications.
+            const unreadIds = notifications.items.filter((item) => !item.read).map((item) => item._id);
+            await mark_notifications_read_action(unreadIds.length > 0 ? unreadIds : undefined);
+            await fetchNotifications();
         } catch (error) {
             console.warn("[NotificationDropdown] Failed to mark as read", error);
         } finally {
@@ -100,16 +88,20 @@ export default function NotificationDropdown() {
         }
     };
 
-    const handleMarkRead = async (id: string) => {
-        try {
-            await mark_notifications_read_action([id]);
-            fetchNotifications();
-        } catch (error) {
+    // Fire-and-forget: navigation must not wait on the mark-read call.
+    const handleMarkRead = (id: string) => {
+        setNotifications((prev) => ({
+            ...prev,
+            items: prev.items.map((item) => (item._id === id ? { ...item, read: true } : item)),
+            unread: Math.max(0, prev.unread - (prev.items.find((item) => item._id === id)?.read ? 0 : 1)),
+        }));
+        void mark_notifications_read_action([id]).catch((error) => {
             console.warn("[NotificationDropdown] Failed to mark as read", error);
-        }
+        });
     };
 
     const unread = notifications.unread ?? 0;
+    const showError = loadError && notifications.items.length === 0 && !loading;
 
     return (
         <DropdownMenu open={open} onOpenChange={setOpen}>
@@ -118,6 +110,7 @@ export default function NotificationDropdown() {
                     variant="ghost"
                     size="icon"
                     className="relative h-9 w-9 rounded-lg hover:bg-accent"
+                    aria-label="Notifications"
                 >
                     <Bell className="h-5 w-5" />
                     {unread > 0 && (
@@ -159,78 +152,103 @@ export default function NotificationDropdown() {
                         <div className="flex items-center justify-center py-12">
                             <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
                         </div>
+                    ) : showError ? (
+                        <div className="py-12 text-center space-y-3">
+                            <p className="text-sm text-muted-foreground">
+                                Couldn&apos;t load notifications.
+                            </p>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                    setLoading(true);
+                                    void fetchNotifications();
+                                }}
+                            >
+                                Retry
+                            </Button>
+                        </div>
                     ) : notifications.items.length === 0 ? (
                         <div className="py-12 text-center text-sm text-muted-foreground">
                             No notifications yet
                         </div>
                     ) : (
-                        notifications.items.map((item) => (
-                            <div
-                                key={item._id}
-                                className={`group relative flex gap-3 px-4 py-3 hover:bg-accent/50 cursor-pointer transition-colors ${
-                                    !item.read ? "bg-accent/20" : ""
-                                }`}
-                                onClick={() => handleMarkRead(item._id)}
-                            >
-                                {/* Icon */}
-                                <div className="shrink-0 mt-0.5">
-                                    {KIND_ICONS[item.kind] ?? KIND_ICONS.system}
-                                </div>
+                        notifications.items.map((item) => {
+                            const rowClassName = `flex gap-3 px-4 py-3 hover:bg-accent/50 transition-colors text-left w-full ${
+                                !item.read ? "bg-accent/20" : ""
+                            }`;
+                            const content = (
+                                <>
+                                    {/* Icon */}
+                                    <div className="shrink-0 mt-0.5">
+                                        <NotificationKindIcon kind={item.kind} />
+                                    </div>
 
-                                {/* Content */}
-                                <div className="flex-1 min-w-0">
-                                    <p className="text-sm font-medium leading-snug">{item.title}</p>
-                                    {item.body && (
-                                        <p className="text-xs text-muted-foreground line-clamp-2 mt-0.5">
-                                            {item.body}
-                                        </p>
-                                    )}
-                                    <div className="flex items-center gap-2 mt-1">
-                                        <span className="text-[11px] text-muted-foreground">
-                                            {timeAgo(item.created_at)}
-                                        </span>
-                                        {item.actor_name && item.actor_name !== "Automation" && (
-                                            <>
-                                                <span className="text-[11px] text-muted-foreground">·</span>
-                                                <span className="text-[11px] text-muted-foreground">
-                                                    {item.actor_name}
-                                                </span>
-                                            </>
+                                    {/* Content */}
+                                    <div className="flex-1 min-w-0">
+                                        <p className="text-sm font-medium leading-snug">{item.title}</p>
+                                        {item.body && (
+                                            <p className="text-xs text-muted-foreground line-clamp-2 mt-0.5">
+                                                {item.body}
+                                            </p>
                                         )}
+                                        <div className="flex items-center gap-2 mt-1">
+                                            <span className="text-[11px] text-muted-foreground">
+                                                {time_ago(new Date(item.created_at))}
+                                            </span>
+                                            {item.actor_name && item.actor_name !== "Automation" && (
+                                                <>
+                                                    <span className="text-[11px] text-muted-foreground">·</span>
+                                                    <span className="text-[11px] text-muted-foreground">
+                                                        {item.actor_name}
+                                                    </span>
+                                                </>
+                                            )}
+                                        </div>
                                     </div>
-                                </div>
 
-                                {/* Unread dot */}
-                                {!item.read && (
-                                    <div className="shrink-0 mt-2">
-                                        <div className="h-2 w-2 rounded-full bg-blue-500" />
-                                    </div>
-                                )}
-
-                                {/* Link overlay */}
-                                {item.link && (
-                                    <Link
-                                        href={item.link}
-                                        className="absolute inset-0"
-                                        onClick={(e) => e.stopPropagation()}
-                                    />
-                                )}
-                            </div>
-                        ))
+                                    {/* Unread dot */}
+                                    {!item.read && (
+                                        <div className="shrink-0 mt-2">
+                                            <div className="h-2 w-2 rounded-full bg-blue-500" />
+                                        </div>
+                                    )}
+                                </>
+                            );
+                            return item.link ? (
+                                <Link
+                                    key={item._id}
+                                    href={item.link}
+                                    className={rowClassName}
+                                    aria-label={`Open notification: ${item.title}`}
+                                    onClick={() => handleMarkRead(item._id)}
+                                >
+                                    {content}
+                                </Link>
+                            ) : (
+                                <button
+                                    key={item._id}
+                                    type="button"
+                                    className={rowClassName}
+                                    aria-label={`Mark as read: ${item.title}`}
+                                    onClick={() => handleMarkRead(item._id)}
+                                >
+                                    {content}
+                                </button>
+                            );
+                        })
                     )}
                 </div>
 
                 {/* Footer */}
-                {notifications.items.length > 0 && (
-                    <div className="border-t px-4 py-2">
-                        <Link
-                            href="/notifications"
-                            className="text-xs text-primary hover:underline block text-center"
-                        >
-                            View all notifications
-                        </Link>
-                    </div>
-                )}
+                <div className="border-t px-4 py-2">
+                    <Link
+                        href="/notifications"
+                        className="text-xs text-primary hover:underline block text-center"
+                    >
+                        View all notifications
+                    </Link>
+                </div>
             </DropdownMenuContent>
         </DropdownMenu>
     );

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import {
     Dialog,
     DialogContent,
@@ -26,6 +26,25 @@ type Props = {
     onSaved?: () => void;
 };
 
+// Variables filled in for every send (manual + automated).
+const BASE_VARS = [
+    { name: "candidateName", hint: "Candidate's name" },
+    { name: "jobTitle", hint: "Job title" },
+    { name: "companyName", hint: "Your organization name" },
+] as const;
+
+// Variables only specific automated flows fill in. Shown for system
+// templates so authors know what must stay (the server rejects saves
+// that drop a required one).
+const SYSTEM_FLOW_VARS: Record<string, { name: string; hint: string }[]> = {
+    interview_hold: [{ name: "confirmUrl", hint: "Required — link to confirm the interview time" }],
+    application_submitted: [{ name: "portalUrl", hint: "Required — candidate portal link" }],
+    portal_link: [{ name: "portalUrl", hint: "Candidate portal link" }],
+    interview_invite: [{ name: "meetingLink", hint: "Meeting join link, when set" }],
+    interview_confirmed: [{ name: "meetingLink", hint: "Meeting join link, when set" }],
+    interview_rescheduled: [{ name: "meetingLink", hint: "Meeting join link, when set" }],
+};
+
 const TemplateEditorDialog = ({
     open,
     onOpenChange,
@@ -37,6 +56,10 @@ const TemplateEditorDialog = ({
     const [body, setBody] = useState("");
     const [error, setError] = useState<string | null>(null);
     const [pending, startTransition] = useTransition();
+    const bodyRef = useRef<HTMLTextAreaElement>(null);
+
+    // A template with an empty _id is a copy being created, not an edit.
+    const isExisting = Boolean(template?._id);
 
     useEffect(() => {
         if (open) {
@@ -47,15 +70,37 @@ const TemplateEditorDialog = ({
         }
     }, [open, template]);
 
+    const flowVars = template?.templateId ? SYSTEM_FLOW_VARS[template.templateId] ?? [] : [];
+    const insertableVars = [...BASE_VARS, ...flowVars];
+    const isValid = name.trim().length > 0 && subject.trim().length > 0 && body.trim().length > 0;
+
+    const insertVariable = (varName: string) => {
+        const token = `{{${varName}}}`;
+        const textarea = bodyRef.current;
+        if (!textarea) {
+            setBody((prev) => prev + token);
+            return;
+        }
+        const start = textarea.selectionStart ?? body.length;
+        const end = textarea.selectionEnd ?? body.length;
+        const next = body.slice(0, start) + token + body.slice(end);
+        setBody(next);
+        requestAnimationFrame(() => {
+            textarea.focus();
+            textarea.setSelectionRange(start + token.length, start + token.length);
+        });
+    };
+
     const handleSave = () => {
+        if (!isValid) return;
         setError(null);
         startTransition(async () => {
             try {
                 await upsertEmailTemplateAction({
-                    id: template?._id,
-                    name,
-                    subject,
-                    body,
+                    id: isExisting ? template?._id : undefined,
+                    name: name.trim(),
+                    subject: subject.trim(),
+                    body: body.trim(),
                     templateId: template?.templateId,
                 });
                 onOpenChange(false);
@@ -71,11 +116,11 @@ const TemplateEditorDialog = ({
             <DialogContent className="sm:max-w-xl">
                 <DialogHeader>
                     <DialogTitle>
-                        {template ? "Edit template" : "New template"}
+                        {isExisting ? "Edit template" : "New template"}
                     </DialogTitle>
                     <DialogDescription>
-                        Templates support placeholders like {"{{candidateName}}"},{" "}
-                        {"{{jobTitle}}"}, {"{{companyName}}"}.
+                        Variables are filled in when the email is sent. Click one to insert it into the body.
+                        {template?.isSystem && " Saving a system template turns it into your own copy."}
                     </DialogDescription>
                 </DialogHeader>
 
@@ -102,15 +147,34 @@ const TemplateEditorDialog = ({
                         <Label htmlFor="tpl-body">Body</Label>
                         <Textarea
                             id="tpl-body"
+                            ref={bodyRef}
                             rows={12}
                             value={body}
                             onChange={(e) => setBody(e.target.value)}
                             className="resize-y min-h-[220px] font-mono text-sm"
                             placeholder="Hi {{candidateName}},…"
                         />
+                        <div className="flex flex-wrap gap-1.5">
+                            {insertableVars.map((v) => (
+                                <button
+                                    key={v.name}
+                                    type="button"
+                                    title={v.hint}
+                                    onClick={() => insertVariable(v.name)}
+                                    className="px-2 py-1 rounded-lg border border-border bg-muted text-[11px] font-mono font-medium hover:bg-muted/70 transition-colors"
+                                >
+                                    {`{{${v.name}}}`}
+                                </button>
+                            ))}
+                        </div>
+                        {flowVars.length > 0 && (
+                            <p className="text-xs text-muted-foreground">
+                                {flowVars.map((v) => `{{${v.name}}} — ${v.hint}`).join(" · ")}
+                            </p>
+                        )}
                     </div>
                     {error && (
-                        <p className="text-sm text-destructive bg-destructive/10 border border-destructive/20 rounded-lg px-3 py-2">
+                        <p className="text-sm text-destructive bg-destructive/10 border border-destructive/20 rounded-lg px-3 py-2" role="alert">
                             {error}
                         </p>
                     )}
@@ -124,7 +188,7 @@ const TemplateEditorDialog = ({
                     >
                         Cancel
                     </Button>
-                    <Button onClick={handleSave} disabled={pending}>
+                    <Button onClick={handleSave} disabled={pending || !isValid}>
                         {pending ? (
                             <Loader2 size={16} className="mr-2 animate-spin" />
                         ) : (

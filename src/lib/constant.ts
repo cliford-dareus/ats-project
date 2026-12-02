@@ -26,6 +26,15 @@ export const TABLE_HEADER_MAP = {
     "jobs": ["name", "location", "type", "application_count", "created_at", "status"]
 } as { [key: string]: string[] };
 
+/**
+ * Version of the built-in system templates below. Bump when a system
+ * template's subject/body changes: ensure_default_templates refreshes
+ * org rows that are still system-owned (isSystem) and behind this
+ * version. Orgs that edited a system template own it (isSystem flips
+ * to false on edit) and are never overwritten.
+ */
+export const SYSTEM_TEMPLATE_VERSION = 2;
+
 export const SYSTEM_TEMPLATES: Omit<
     EmailTemplateDTO,
     "_id" | "organizationId" | "createdAt" | "updatedAt"
@@ -47,6 +56,10 @@ export const SYSTEM_TEMPLATES: Omit<
             isSystem: true,
         },
         {
+            // Legacy candidate-facing confirmation. New code sends
+            // interview_confirmed_candidate to the candidate and
+            // interview_confirmed_owner to the recruiter; this template
+            // is kept so orgs that customized it keep a working copy.
             templateId: "interview_confirmed",
             name: "Interview Confirmed",
             subject: "Confirmed: your {{jobTitle}} interview on {{interviewDate}}",
@@ -55,10 +68,30 @@ export const SYSTEM_TEMPLATES: Omit<
             isSystem: true,
         },
         {
+            templateId: "interview_confirmed_candidate",
+            name: "Interview Confirmed — Candidate",
+            subject: "Confirmed: your {{jobTitle}} interview on {{interviewDate}}",
+            body: `Hi {{candidateName}},\n\nThanks for confirming — your {{jobTitle}} interview at {{companyName}} is booked for {{interviewDate}}.\n\nJoin here: {{meetingLink}}\n\nIf anything changes, just reply to this email.\n\nSee you soon,\n{{companyName}} Talent Team`,
+            isDefault: true,
+            isSystem: true,
+        },
+        {
+            templateId: "interview_confirmed_owner",
+            name: "Interview Confirmed — Recruiter Notice",
+            subject: "Candidate confirmed their interview: {{candidateName}} — {{jobTitle}}",
+            body: `Hi there,\n\n{{candidateName}} confirmed their {{jobTitle}} interview.\n\nWhen: {{interviewDate}}\n{{meetingLinkLine}}\nView the application: {{applicationUrl}}\n\n{{companyName}} Talent Team`,
+            isDefault: true,
+            isSystem: true,
+        },
+        {
+            // meetingLinkLine / reasonLine / confirmLine are composed
+            // server-side ("Join link: …", "Reason: …", "Please confirm
+            // the new time: …") and are "" when they don't apply, so the
+            // email never shows a dangling label or a fake reason.
             templateId: "interview_rescheduled",
             name: "Interview Rescheduled",
             subject: "Your {{jobTitle}} interview has been rescheduled",
-            body: `Hi {{candidateName}},\n\nYour {{jobTitle}} interview at {{companyName}} has been rescheduled.\n\nNew time: {{interviewDate}}\nMeeting link: {{meetingLink}}\n\nReply to this email if the new time doesn't work for you.\n\nBest regards,\n{{companyName}} Talent Team`,
+            body: `Hi {{candidateName}},\n\nYour {{jobTitle}} interview at {{companyName}} has been rescheduled.\n\nNew time: {{interviewDate}}\n{{meetingLinkLine}}\n{{reasonLine}}\n{{confirmLine}}\n\nReply to this email if the new time doesn't work for you.\n\nBest regards,\n{{companyName}} Talent Team`,
             isDefault: true,
             isSystem: true,
         },
@@ -66,7 +99,7 @@ export const SYSTEM_TEMPLATES: Omit<
             templateId: "interview_cancelled",
             name: "Interview Cancelled",
             subject: "Your {{jobTitle}} interview has been cancelled",
-            body: `Hi {{candidateName}},\n\nYour {{jobTitle}} interview at {{companyName}} scheduled for {{interviewDate}} has been cancelled.\n\nReason: {{cancelReason}}\n\nWe appreciate your interest and will be in touch if another time opens up.\n\nBest regards,\n{{companyName}} Talent Team`,
+            body: `Hi {{candidateName}},\n\nYour {{jobTitle}} interview at {{companyName}} scheduled for {{interviewDate}} has been cancelled.\n\n{{reasonLine}}\n\nWe appreciate your interest and will be in touch if another time opens up.\n\nBest regards,\n{{companyName}} Talent Team`,
             isDefault: true,
             isSystem: true,
         },
@@ -90,7 +123,15 @@ export const SYSTEM_TEMPLATES: Omit<
             templateId: "application_submitted",
             name: "Application Received",
             subject: "We received your application for {{jobTitle}}",
-            body: `Hi {{candidateName}},\n\nThank you for applying for {{jobTitle}} at {{companyName}}. We've received your application and our team will review it shortly.\n\nWe typically respond within 5–7 business days.\n\nBest,\nThe {{companyName}} Talent Team`,
+            body: `Hi {{candidateName}},\n\nThank you for applying for {{jobTitle}} at {{companyName}}. We've received your application and our team will review it shortly.\n\nTrack your application — including your current stage and upcoming interviews — here:\n{{portalUrl}}\n\nWe typically respond within 5–7 business days.\n\nBest,\nThe {{companyName}} Talent Team`,
+            isDefault: true,
+            isSystem: true,
+        },
+        {
+            templateId: "portal_link",
+            name: "Candidate Portal Link",
+            subject: "Track your application at {{companyName}}",
+            body: `Hi {{candidateName}},\n\nHere is your personal link to track your application status and upcoming interviews:\n\n{{portalUrl}}\n\nThis link is personal to you — please don't share it. It expires on {{portalExpiresAt}}. You can request a fresh link any time from the careers page.\n\nBest regards,\nThe {{companyName}} Talent Team`,
             isDefault: true,
             isSystem: true,
         },
@@ -111,10 +152,20 @@ export const SYSTEM_TEMPLATES: Omit<
             isSystem: true,
         },
         {
+            // detailLines is composed server-side (join link and/or
+            // location lines, "" when neither applies).
             templateId: "interview_reminder",
             name: "Interview Reminder",
             subject: "Reminder: Interview for {{jobTitle}} on {{interviewDate}}",
-            body: `Hi {{candidateName}},\n\nThis is a friendly reminder about your upcoming interview for {{jobTitle}} on {{interviewDate}}.\n\nIf you need to reschedule, please reply as soon as possible.\n\nSee you soon,\n{{companyName}} Talent Team`,
+            body: `Hi {{candidateName}},\n\nThis is a friendly reminder about your upcoming interview for {{jobTitle}} on {{interviewDate}}.\n\n{{detailLines}}\n\nIf you need to reschedule, please reply as soon as possible.\n\nSee you soon,\n{{companyName}} Talent Team`,
+            isDefault: true,
+            isSystem: true,
+        },
+        {
+            templateId: "interview_reminder_interviewer",
+            name: "Interview Reminder — Interviewer",
+            subject: "Reminder: interview with {{candidateName}} for {{jobTitle}}",
+            body: `Hi {{interviewerName}},\n\nReminder: interview with {{candidateName}} for {{jobTitle}} on {{interviewDate}}.\n\n{{detailLines}}\n\n{{companyName}} Talent Team`,
             isDefault: true,
             isSystem: true,
         },

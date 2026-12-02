@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
@@ -216,14 +218,14 @@ const CandidatePreview = ({ data, candidates }: Props) => {
                                 )}
                             </div>
                             <div className="flex gap-2">
-                                {currentCandidate?.email && (
-                                    <a
-                                        href={`mailto:${currentCandidate.email}`}
+                                {currentCandidate?.id && (
+                                    <Link
+                                        href={`/communication?compose=${currentCandidate.id}`}
                                         className="p-2 hover:bg-primary/5 rounded-lg transition-colors text-foreground/30"
-                                        aria-label={`Email ${currentCandidate.name}`}
+                                        aria-label={`Message ${currentCandidate.name}`}
                                     >
                                         <Mail size={16} />
-                                    </a>
+                                    </Link>
                                 )}
                             </div>
                         </div>

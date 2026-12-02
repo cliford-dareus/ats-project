@@ -119,6 +119,11 @@ export class ATSPluginRegistry extends EventEmitter {
     }
 
     /**
+     * True only when the org explicitly enabled the integration.
+     * Missing toggle = disabled: candidate_applied dispatch carries
+     * real candidate data, so integrations must be opted into, never
+     * on by default (mirrors dispatch()).
+     
      * Disable specific integrations for this registry instance without
      * touching the org's stored toggles (e.g. AI scorers when the
      * org's monthly AI allowance is exhausted). Merges into the
@@ -132,7 +137,7 @@ export class ATSPluginRegistry extends EventEmitter {
 
     /** True when the integration is enabled — defaults to true when no explicit toggle exists (mirrors dispatch()). */
     isIntegrationEnabled(integrationId: string): boolean {
-        return this.enabledIntegrations.get(integrationId) ?? true;
+        return this.enabledIntegrations.get(integrationId) ?? false;
     }
 
     getInstalledIntegrations(): ATSIntegration[] {
@@ -188,7 +193,7 @@ export class ATSPluginRegistry extends EventEmitter {
             }
 
             // ── Enabled check ───────────────────────────────────────
-            const integrationEnabled = this.enabledIntegrations.get(integrationId) ?? true;
+            const integrationEnabled = this.enabledIntegrations.get(integrationId) ?? false;
             if (!integrationEnabled) return;
 
             // Evaluate trigger conditions

@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { update_candidate_action } from "@/server/actions/candidates-actions";
+import { rejection_email_message } from "@/lib/rejection-email";
 import { create_note } from "@/server/queries/mongo/note";
 import { useHasPermission } from "@/lib/use-permission";
 
@@ -53,6 +54,14 @@ const CandidateSummary = ({ data, softSkills, technicalSkills, resumeSummary, ca
     const [notesVersion, setNotesVersion] = useState(0);
 
     const canEdit = hasPermission("candidate:edit");
+    // "Applied" = earliest application date; with no applications the
+    // candidate row's creation date is labeled "Added" instead.
+    const applicationDates = (data.application ?? [])
+        .map((app) => (app.created_at ? new Date(app.created_at).getTime() : NaN))
+        .filter((time) => !Number.isNaN(time));
+    const appliedOnLabel = applicationDates.length > 0
+        ? format(new Date(Math.min(...applicationDates)), 'MM/dd/yyyy')
+        : format(candidate.created_at, 'MM/dd/yyyy');
     const isRejected = candidate.status === "REJECTED";
     const hasSkills = technicalSkills.length > 0 || softSkills.length > 0;
 
@@ -100,7 +109,12 @@ const CandidateSummary = ({ data, softSkills, technicalSkills, resumeSummary, ca
                 router.refresh();
                 return;
             }
-            setConfirmation(`Candidate rejected: ${reason}`);
+            const emailMessage = rejection_email_message(result);
+            setConfirmation(
+                emailMessage
+                    ? `Candidate rejected: ${reason}. ${emailMessage}.`
+                    : `Candidate rejected: ${reason}`,
+            );
             setNotesVersion((v) => v + 1);
             router.refresh();
         } catch (err) {
@@ -195,8 +209,8 @@ const CandidateSummary = ({ data, softSkills, technicalSkills, resumeSummary, ca
                                 <Calendar className="w-4 h-4" />
                             </div>
                             <div>
-                                <p className="text-[10px] text-muted-foreground font-bold uppercase">Applied On</p>
-                                <p className="text-xs font-bold text-foreground">{format(candidate.created_at, 'MM/dd/yyyy')}</p>
+                                <p className="text-[10px] text-muted-foreground font-bold uppercase">{applicationDates.length > 0 ? "Applied On" : "Added On"}</p>
+                                <p className="text-xs font-bold text-foreground">{appliedOnLabel}</p>
                             </div>
                         </div>
                     </div>

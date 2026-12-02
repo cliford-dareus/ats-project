@@ -7,6 +7,12 @@ interface EmailTemplateInterface extends mongoose.Document {
     body: string;
     isDefault: boolean;
     isSystem: boolean;
+    // Version of the built-in system template this row was seeded from
+    // (SYSTEM_TEMPLATE_VERSION in src/lib/constant.ts). Rows with
+    // isSystem=true and systemVersion below the current version are
+    // refreshed by ensure_default_templates; editing a system template
+    // flips isSystem to false so version updates stop touching it.
+    systemVersion: number;
     organizationId: string;
     createdAt: Date;
     updatedAt: Date;
@@ -19,6 +25,7 @@ const EmailTemplateSchema = new mongoose.Schema<EmailTemplateInterface>({
     body: { type: String, required: true },
     isDefault: { type: Boolean, default: false },
     isSystem: { type: Boolean, default: false },
+    systemVersion: { type: Number, default: 0 },
     organizationId: { type: String, required: true },
 }, { timestamps: true });
 

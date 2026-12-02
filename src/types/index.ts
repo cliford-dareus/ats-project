@@ -138,6 +138,15 @@ export type InterviewPrepDTO = {
 // Shared types
 // ─────────────────────────────────────────────────────────────────────────────
 
+export interface ThreadNoteItem {
+    _id: string;
+    text: string;
+    author: string;
+    created_by?: string;
+    created_at: string;
+    mentions?: { userId: string; name: string; username?: string }[];
+}
+
 export interface ThreadItem {
     _id: string;
     candidate_id: string;
@@ -151,6 +160,8 @@ export interface ThreadItem {
     unread_count: number;
     starred: boolean;
     messages: MessageItem[];
+    /** Internal notes on this candidate (Note docs), newest first. */
+    notes: ThreadNoteItem[];
 }
 
 export interface MessageItem {
@@ -163,6 +174,19 @@ export interface MessageItem {
     channel: 'Email' | 'SMS' | 'Internal Note';
     read?: boolean;
     createdAt: string;
+    // Email delivery metadata (present on outbound email logs).
+    subject?: string;
+    to?: string;
+    type?: string;
+    status?: 'sent' | 'failed' | 'pending';
+    resend_id?: string;
+    error?: string;
+    templateId?: string;
+    candidateId?: number;
+    applicationId?: number;
+    sentBy?: string;
+    mentions?: { userId: string; name: string }[];
+    mentionedUserIds?: string[];
 }
 
 export type EmailTemplateDTO = {
@@ -173,6 +197,7 @@ export type EmailTemplateDTO = {
     body: string;
     isDefault?: boolean;
     isSystem?: boolean;
+    systemVersion?: number;
     organizationId: string;
     createdAt?: string;
     updatedAt?: string;
@@ -203,6 +228,9 @@ export type InterviewType = {
     // Smart interview holds (nullable when the interview was scheduled directly)
     hold_status?: "NONE" | "TENTATIVE" | "CONFIRMED" | "DECLINED" | "EXPIRED" | "RELEASED" | null;
     hold_expires_at?: Date | string | null;
+    // Stamped when the candidate invite email actually sent; null means
+    // the invite email is not confirmed sent.
+    invite_email_sent_at?: Date | string | null;
 };
 
 export interface ApplicationType {
@@ -502,8 +530,12 @@ export interface TwilioSmsConsentState {
     status: SmsConsentStatus;
     source: SmsConsentSource;
     recordedBy: string | null;
+    /** Display name of the recorder (users_table), "Team member" fallback. */
+    recordedByName: string | null;
     recordedAt: string | null;
     note: string | null;
+    /** E.164 number the consent was recorded for (phone binding). */
+    phoneE164: string | null;
     updatedAt: string | null;
 }
 
@@ -570,6 +602,8 @@ export interface WhatsappMessageState {
     status: string | null;
     errorMessage: string | null;
     sentBy: string | null;
+    /** Display name of the sender (users_table), "Team member" fallback. */
+    sentByName: string | null;
     createdAt: string | null;
     updatedAt: string | null;
 }

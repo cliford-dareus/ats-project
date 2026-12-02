@@ -1,9 +1,9 @@
 import { randomBytes } from "crypto";
 import { z } from "zod";
-import { and, eq, gt, inArray, isNull, lte, lt, ne } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, lte, lt, ne } from "drizzle-orm";
 import { newInterviewSchema } from "@/zod";
 import { db } from "@/drizzle/db";
-import { applications, candidates, interviews, job_listings } from "@/drizzle/schema";
+import { applications, candidates, interviews, job_listings, organization } from "@/drizzle/schema";
 import { CACHE_TAGS, revalidateDbCache } from "@/lib/cache";
 
 export const create_interview_db = async (data: z.infer<typeof newInterviewSchema>,orgId: string) => {
@@ -150,6 +150,8 @@ export const get_interview_by_hold_token = async (token: string) => {
             calendar_event_id: interviews.calendar_event_id,
             calendar_owner_id: interviews.calendar_owner_id,
             organization: interviews.organization,
+            organization_name: organization.name,
+            candidate_id: candidates.id,
             candidate_name: candidates.name,
             candidate_email: candidates.email,
             job_name: job_listings.name,
@@ -161,6 +163,7 @@ export const get_interview_by_hold_token = async (token: string) => {
         )
         .leftJoin(candidates, eq(candidates.id, applications.candidate))
         .leftJoin(job_listings, eq(job_listings.id, applications.job_id))
+        .leftJoin(organization, eq(organization.clerk_id, interviews.organization))
         .where(and(eq(interviews.hold_token, token), isNull(applications.deleted_at)))
         .limit(1);
 
@@ -204,6 +207,8 @@ const interview_detail_select = {
     zoom_meeting_id: interviews.zoom_meeting_id,
     interviewer_ids: interviews.interviewer_ids,
     reminder_sent_at: interviews.reminder_sent_at,
+    invite_email_sent_at: interviews.invite_email_sent_at,
+    hold_token: interviews.hold_token,
     cancel_reason: interviews.cancel_reason,
     organization: interviews.organization,
     candidate_id: candidates.id,
@@ -279,6 +284,7 @@ export type RescheduleInterviewInput = {
     calendly_event_type_uri?: string | null;
     calendly_event_type_name?: string | null;
     zoom_meeting_id?: string | null;
+    hold_expires_at?: Date | null;
 };
 
 /**
@@ -317,6 +323,9 @@ export const update_interview_schedule_db = async (
                 : {}),
             ...(updates.zoom_meeting_id !== undefined
                 ? { zoom_meeting_id: updates.zoom_meeting_id }
+                : {}),
+            ...(updates.hold_expires_at !== undefined
+                ? { hold_expires_at: updates.hold_expires_at }
                 : {}),
             reminder_sent_at: null,
         })
@@ -371,6 +380,9 @@ export const get_due_interview_reminders_db = async () => {
             end_at: interviews.end_at,
             organization: interviews.organization,
             interviewer_ids: interviews.interviewer_ids,
+            link: interviews.link,
+            locations: interviews.locations,
+            type: interviews.type,
             candidate_id: candidates.id,
             candidate_name: candidates.name,
             candidate_email: candidates.email,
@@ -393,23 +405,55 @@ export const get_due_interview_reminders_db = async () => {
                 isNull(applications.deleted_at)
             )
         )
+        .orderBy(asc(interviews.start_at), asc(interviews.id))
         .limit(100);
 };
 
-/** Stamp reminder_sent_at — only called after a successful send. Worker-safe. */
-export const mark_reminder_sent_db = async (interviewId: number) => {
-    await db
+/**
+ * Claim one interview's reminder before sending: the conditional
+ * update stamps reminder_sent_at only while it is still null, so
+ * exactly one sweeper owns the send. Returns true for the owner.
+ * Worker-safe.
+ */
+export const claim_reminder_db = async (interviewId: number): Promise<boolean> => {
+    const [result] = await db
         .update(interviews)
         .set({ reminder_sent_at: new Date() })
+        .where(and(eq(interviews.id, interviewId), isNull(interviews.reminder_sent_at)));
+    return result.affectedRows === 1;
+};
+
+/**
+ * Release a reminder claim after a failed send so the next sweep
+ * retries. Only the claim owner reaches this path (other sweepers
+ * cannot claim a stamped row), so clearing by id is safe.
+ */
+export const clear_reminder_claim_db = async (interviewId: number): Promise<void> => {
+    await db
+        .update(interviews)
+        .set({ reminder_sent_at: null })
         .where(eq(interviews.id, interviewId));
 };
 
+/** Stamp invite_email_sent_at after a successful booking-details email. */
+export const mark_invite_email_sent_db = async (interviewId: number, orgId: string) => {
+    await db
+        .update(interviews)
+        .set({ invite_email_sent_at: new Date() })
+        .where(and(eq(interviews.id, interviewId), eq(interviews.organization, orgId)));
+};
+
+/**
+ * Confirm a tentative hold. Guarded on hold_status='TENTATIVE': only
+ * the call that actually transitions the row returns true, so a
+ * double-confirm (double click, retry) can never re-notify.
+ */
 export const mark_hold_confirmed_db = async (
     interviewId: number,
     orgId: string,
     updates?: { calendar_event_id?: string; link?: string }
-) => {
-    await db
+): Promise<boolean> => {
+    const [result] = await db
         .update(interviews)
         .set({
             hold_status: "CONFIRMED",
@@ -422,11 +466,16 @@ export const mark_hold_confirmed_db = async (
         .where(
             and(
                 eq(interviews.id, interviewId),
-                eq(interviews.organization, orgId)
+                eq(interviews.organization, orgId),
+                eq(interviews.hold_status, "TENTATIVE")
             )
         );
 
-    revalidateDbCache({ tag: CACHE_TAGS.applications, orgId });
+    if (result.affectedRows === 1) {
+        revalidateDbCache({ tag: CACHE_TAGS.applications, orgId });
+        return true;
+    }
+    return false;
 };
 
 export const mark_hold_released_db = async (
@@ -507,9 +556,16 @@ export const get_interview_by_calendly_event_uri = async (
             status: interviews.status,
             hold_status: interviews.hold_status,
             calendly_event_uri: interviews.calendly_event_uri,
+            start_at: interviews.start_at,
+            end_at: interviews.end_at,
+            candidate_id: candidates.id,
             candidate_name: candidates.name,
             candidate_email: candidates.email,
             job_name: job_listings.name,
+            // The interview's creator for notifications: interviews have
+            // no created_by column, so the job's creator (the recruiter
+            // who owns the pipeline) is the accountable owner.
+            creator_id: job_listings.created_by,
         })
         .from(interviews)
         .leftJoin(

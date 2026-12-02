@@ -43,6 +43,11 @@ const TwilioConfig = ({ settings, onSave }: ConfigProps) => {
     // Connect/test failures surface inline (via the error auth below)
     // with the server's real message — never a generic alert.
     const [connectError, setConnectError] = useState<string | null>(null);
+    // Save failures render inline in this section (with the server's real
+    // message), not only in the page-level banner. credError is the
+    // partial-credentials case: exactly one of SID/token typed.
+    const [saveError, setSaveError] = useState<string | null>(null);
+    const [credError, setCredError] = useState<string | null>(null);
     const maskedSid = mask_key_for_display(settings?.credentials?.accountSid);
     const maskedToken = mask_key_for_display(settings?.credentials?.authToken);
     // Stored (masked) credentials mean the plugin is configured even
@@ -105,7 +110,8 @@ const TwilioConfig = ({ settings, onSave }: ConfigProps) => {
                 ...settings,
                 active: true,
                 credentials: { accountSid: sid, authToken: token },
-                config: { ...settings.config, ...(fromNumber.trim() ? { fromNumber: fromNumber.trim() } : {}) },
+                // Explicit sender number ("" clears a stored number).
+                config: { ...settings.config, fromNumber: fromNumber.trim() },
             });
             // 3. Only now mark the session authenticated. authenticate()
             // re-verifies and keeps only the masked credentials client-side.
@@ -119,6 +125,7 @@ const TwilioConfig = ({ settings, onSave }: ConfigProps) => {
     };
 
     const handleDisconnect = async () => {
+        if (!confirm("Disconnect Twilio? The stored Account SID and Auth Token will be removed and SMS sending will stop until you reconnect.")) return;
         setConnectError(null);
         setTestState(null);
         try {
@@ -153,30 +160,55 @@ const TwilioConfig = ({ settings, onSave }: ConfigProps) => {
 
     // ── Save ───────────────────────────────────────────────────────────────────
     const handleSave = async () => {
+        const sid = accountSid.trim();
+        const token = authToken.trim();
+        // Credentials save as a pair: exactly one typed is an error, not
+        // a config-only save. Keep the typed values, persist nothing,
+        // and never claim "Saved" for a half-entered credential pair.
+        if (Boolean(sid) !== Boolean(token)) {
+            setCredError("Enter both the Account SID and the Auth Token — Twilio credentials save as a pair. Clear both fields to save only the sender number.");
+            return;
+        }
+        setCredError(null);
         setSaving(true);
+        setSaveError(null);
         try {
-            // Only send credentials when the user typed NEW ones —
-            // otherwise omit them and the server preserves the stored
-            // (encrypted) pair. (Sending masked display values back
-            // would be useless; the server also refuses to overwrite
-            // stored credentials with a mask.)
-            const next_settings: typeof settings = {
-                ...settings,
-                active: true,
-                config: { ...settings.config, ...(fromNumber.trim() ? { fromNumber: fromNumber.trim() } : {}) },
-            };
-            if (accountSid.trim() && authToken.trim()) {
-                next_settings.credentials = { accountSid: accountSid.trim(), authToken: authToken.trim() };
+            // The sender number is sent explicitly — "" clears a stored
+            // number instead of the stored-config spread resurrecting it.
+            const nextConfig = { ...settings.config, fromNumber: fromNumber.trim() };
+            if (sid && token) {
+                // A typed pair is verified exactly like Connect before
+                // anything persists: unverified credentials must never
+                // be saved or activated. On failure the typed values
+                // stay in the form and nothing is stored.
+                const check = await verifyTwilio(sid, token);
+                if (!check.success) throw new Error(check.message);
+                await onSave({
+                    ...settings,
+                    active: true,
+                    credentials: { accountSid: sid, authToken: token },
+                    config: nextConfig,
+                });
+                await authenticate("twilio", { accountSid: sid, authToken: token });
+                setReentering(false);
             } else {
+                // Config-only save: keep the current active state and
+                // omit credentials so the server preserves the stored
+                // (encrypted) pair.
+                const next_settings: typeof settings = {
+                    ...settings,
+                    active: settings.active,
+                    config: nextConfig,
+                };
                 delete next_settings.credentials;
+                await onSave(next_settings);
             }
-            await onSave(next_settings);
             setAccountSid("");
             setAuthToken("");
             setSaved(true);
             setTimeout(() => setSaved(false), 2500);
         } catch (e) {
-            console.error("Failed to save Twilio settings", e);
+            setSaveError((e as Error).message || "Failed to save Twilio settings");
         } finally {
             setSaving(false);
         }
@@ -259,6 +291,14 @@ const TwilioConfig = ({ settings, onSave }: ConfigProps) => {
                         </p>
                     </div>
 
+                    {/* Save failures surface here, in the Twilio section —
+                        not only in the page-level banner. */}
+                    {saveError && (
+                        <div role="alert" className="rounded-md border border-red-500/50 bg-red-500/10 px-4 py-3 text-sm text-red-400 mb-6">
+                            ⚠ {saveError}
+                        </div>
+                    )}
+
                     {/* Sections */}
                     <CredentialsSection
                         accountSid={accountSid}
@@ -266,13 +306,14 @@ const TwilioConfig = ({ settings, onSave }: ConfigProps) => {
                         maskedSid={maskedSid}
                         maskedToken={maskedToken}
                         showingStoredCreds={showingStoredCreds}
-                        onAccountSidChange={setAccountSid}
-                        onAuthTokenChange={setAuthToken}
+                        onAccountSidChange={(v) => { setAccountSid(v); setCredError(null); }}
+                        onAuthTokenChange={(v) => { setAuthToken(v); setCredError(null); }}
                         onReenter={() => setReentering(true)}
                         auth={displayAuth}
                         onConnect={handleConnect}
                         onDisconnect={handleDisconnect}
                         hasSavedCreds={hasSavedCreds}
+                        credError={credError}
                     />
 
                     <SenderSection
@@ -362,6 +403,7 @@ type CredentialsSectionProps = {
     onConnect: () => void;
     onDisconnect: () => void;
     hasSavedCreds: boolean;
+    credError: string | null;
 };
 
 const CredentialsSection = ({
@@ -377,6 +419,7 @@ const CredentialsSection = ({
     onConnect,
     onDisconnect,
     hasSavedCreds,
+    credError,
 }: CredentialsSectionProps) => {
     const isConnected = auth.status === "authenticated";
     const isLoading = auth.status === "authenticating";
@@ -452,12 +495,19 @@ const CredentialsSection = ({
                             {isLoading ? "Verifying…" : "Test & Connect"}
                         </Button>
                     )}
-                    {isConnected && (
+                    {/* Disconnect whenever credentials are stored — not
+                        only when they were verified this session. */}
+                    {(isConnected || hasSavedCreds) && (
                         <Button variant="outline" onClick={onDisconnect}>
                             Disconnect
                         </Button>
                     )}
                 </div>
+                {credError && (
+                    <p role="alert" style={{ margin: "5px 0 0", fontSize: 11, color: "#f87171", fontFamily: "monospace" }}>
+                        ⚠ {credError}
+                    </p>
+                )}
                 <p style={{ margin: "5px 0 0", fontSize: 11, color: "#374151", fontFamily: "monospace" }}>
                     Status: {statusText}
                 </p>

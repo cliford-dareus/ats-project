@@ -182,9 +182,14 @@ const CandidateInterviews = ({ data, scheduleOptions = [], interviewerNames = {}
                             )}
                             {!item.link && item.scheduling_provider === "calendly" && item.status !== "CANCELLED" && (
                                 <p className="text-sm text-muted-foreground">
-                                    No join link was returned — the candidate has the booking details by email.
+                                    No join link was returned for this Calendly booking.
                                 </p>
                             )}
+                            <p className="text-sm text-muted-foreground">
+                                {item.invite_email_sent_at
+                                    ? `Invite emailed ${format_date(item.invite_email_sent_at)}`
+                                    : "Invite email not confirmed sent"}
+                            </p>
                         </div>
                     </div>
 

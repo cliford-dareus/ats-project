@@ -123,13 +123,13 @@ abstract class TeamsPostIntegration implements ATSIntegration {
 class StageChangedIntegration extends TeamsPostIntegration {
     readonly id = "teams-stage-changed";
     readonly name = "Teams Stage Change";
-    readonly description = "Posts to Teams when a candidate moves to another pipeline stage.";
+    readonly description = "Posts to Teams when an automation rule fires this integration on a stage change.";
 
     getSupportedTriggers(): SmartTrigger[] {
         return [{
             id: "teams-on-stage-changed",
             name: "Post Stage Moves to Teams",
-            description: "Post a message when a candidate moves stages.",
+            description: "Post a message when an automation rule fires on a stage change.",
             on: ["stage_changed"],
         }];
     }
@@ -150,7 +150,7 @@ class StageChangedIntegration extends TeamsPostIntegration {
 class CandidateAppliedIntegration extends TeamsPostIntegration {
     readonly id = "teams-candidate-applied";
     readonly name = "Teams New Application";
-    readonly description = "Posts to Teams when a candidate applies for a job.";
+    readonly description = "Posts to Teams when a candidate applies for a job, while this toggle is on.";
 
     getSupportedTriggers(): SmartTrigger[] {
         return [{
@@ -174,7 +174,7 @@ class CandidateAppliedIntegration extends TeamsPostIntegration {
 export class TeamsProvider implements ATSPluginProvider {
     readonly id = "teams-notify";
     readonly name = "Microsoft Teams Notifications";
-    readonly description = "Post to Teams channels when candidates move stages or key events fire.";
+    readonly description = "Post to Teams when a candidate applies (toggle below) or when an automation rule fires the integration on stage change.";
     readonly capabilities: PluginCapability[] = ["communication"];
     readonly providerColor = "#6264a7";
 

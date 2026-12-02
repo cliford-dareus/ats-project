@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import {
     AlertCircle,
     CheckCircle,
@@ -24,6 +25,7 @@ import CreateNoteModal from "@/components/modal/create-note-modal";
 import ScheduleInterviewButton from "./schedule-interview-button";
 import { update_application_stage_action } from "@/server/actions/application_actions";
 import { update_candidate_action } from "@/server/actions/candidates-actions";
+import { rejection_email_message } from "@/lib/rejection-email";
 import { create_note } from "@/server/queries/mongo/note";
 import { useHasPermission } from "@/lib/use-permission";
 import type { MentionUser } from "@/components/mentions-text-area";
@@ -171,7 +173,12 @@ const ReviewHeaderActions = ({
                 router.refresh();
                 return;
             }
-            setConfirmation(`Candidate rejected: ${reason}`);
+            const emailMessage = rejection_email_message(result);
+            setConfirmation(
+                emailMessage
+                    ? `Candidate rejected: ${reason}. ${emailMessage}.`
+                    : `Candidate rejected: ${reason}`,
+            );
             router.refresh();
         } catch (err) {
             setError((err as Error).message || "Failed to reject the candidate");
@@ -183,6 +190,24 @@ const ReviewHeaderActions = ({
     return (
         <div className="flex flex-col items-end gap-2">
             <div className="flex items-center gap-3">
+                {application?.can_contact === false ? (
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        disabled
+                        title="Do not contact is set for this application"
+                    >
+                        <MessageSquare size={16} className="mr-2" />
+                        Message
+                    </Button>
+                ) : (
+                    <Button variant="outline" size="sm" asChild>
+                        <Link href={`/communication?compose=${candidateId}`}>
+                            <MessageSquare size={16} className="mr-2" />
+                            Message
+                        </Link>
+                    </Button>
+                )}
                 {canEdit && (
                     <Button variant="outline" size="sm" onClick={() => setIsNoteOpen(true)}>
                         <MessageSquare size={16} className="mr-2" />
